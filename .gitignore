@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.log
+.DS_Store
+# desk runtime state (rewritten by the watcher)
+desk/state.json
+desk/session.json
+desk/chrome.json
+desk/.watch.lock
+desk/.watch.pid
+desk/.restoring

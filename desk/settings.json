@@ -1,0 +1,7 @@
+{
+  "keep_live": [
+    "huddle",
+    "mgr",
+    "msg"
+  ]
+}

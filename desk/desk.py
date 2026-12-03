@@ -1,0 +1,925 @@
+"""desk — an iTerm2 layout for agent chats: chat on the left, web pages on the right.
+
+  desk
+      Restore the desk as it was: every chat that was open, in order, with
+      its pages, the same tab selected, and the window size and dividers
+      where they were. The watcher saves the layout as
+      it changes (closing the whole window keeps the last layout). Local
+      chats resume their last conversation (claude --continue); mini chats
+      reattach to their running dtach session.
+  desk <project> [URL ...] [--chrome]
+      Switch to the chat tab for <project>, or open one: the chat in the left
+      quarter, one iTerm2 (WebKit) browser pane per URL on the right
+      (stacked). --chrome gives the chat a docked Chrome window instead (the
+      desk window then shrinks to the left quarter of the screen). If
+      ~/projects/<project> exists on this Mac the chat runs here; otherwise it
+      runs on the mac mini (~/projects/<project> or ~/<project> there) in a
+      persistent dtach session that survives SSH drops and sleep. Either way
+      it runs `claude install` and then `claude --dangerously-skip-permissions`.
+  desk adopt <name> [URL ...]
+      Turn the tab you run it in into the desk chat <name> (e.g. a claude
+      session that's already running), and move it into the desk window.
+  desk pause <chat> on|off
+      Every chat's pages are blanked while its tab isn't showing, and
+      reloaded when you come back (two WebGPU pages running at once can hang
+      the GPU and freeze the Mac). `off` exempts a chat whose pages do no
+      heavy GPU work, so they keep running; `on` removes the exemption.
+  desk migrate webkit|chrome
+      Switch every open desk chat to iTerm2 browser panes or Chrome windows.
+  desk watch
+      Run the watcher in the foreground. It makes `show <url>` work: when a
+      session sets the user variable `deskshow`, the URL is loaded into that
+      chat's Chrome tab (or browser pane). It also raises a chat's Chrome
+      window when you switch to its tab. `desk <project>` starts the watcher if needed.
+
+Each chat is one tab, so switching tabs switches chats and keeps each one
+where you left it.
+"""
+
+import argparse
+import asyncio
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import iterm2
+
+import chrome
+
+HERE = Path(__file__).resolve().parent
+BROWSER_PROFILE = "Desk Browser"
+CHAT_FRACTION = 0.25
+PIDFILE = HERE / ".watch.pid"
+LOGFILE = HERE / "watch.log"
+MINI = Path.home() / ".local/bin/mini"
+LOCKFILE = HERE / ".watch.lock"
+LAUNCH_LABEL = "org.mgr.desk-watch"
+LAUNCH_PLIST = Path.home() / "Library/LaunchAgents" / f"{LAUNCH_LABEL}.plist"
+STATE = HERE / "state.json"  # {chat name: {pane number: last url}}
+RESTORING = HERE / ".restoring"  # present while `desk` restores; the watcher then doesn't save geometry
+SETTINGS = HERE / "settings.json"  # {"keep_live": [chats exempt from pausing]}
+SESSION = HERE / "session.json"  # chats in tab order, selected chat, window frame, chat widths
+
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except Exception:
+        return {}
+
+
+def remember(chat_name, pane, url):
+    """Record the last page shown in a chat's pane, so reopening the chat restores it."""
+    if not chat_name or not url:
+        return
+    state = load_state()
+    state.setdefault(chat_name, {})[str(pane)] = url
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+    tmp.replace(STATE)
+
+
+def saved_urls(chat_name):
+    panes = load_state().get(chat_name, {})
+    return [panes[k] for k in sorted(panes, key=int)]
+
+
+async def var(session, name):
+    """A session variable, or None if the session has gone away."""
+    try:
+        return await session.async_get_variable(name)
+    except Exception:
+        return None
+
+
+def restoring():
+    try:
+        import time
+        return time.time() - RESTORING.stat().st_mtime < 120
+    except FileNotFoundError:
+        return False
+
+
+async def desk_layout(app):
+    """(chat names in tab order, selected chat name) for the desk window."""
+    for w in app.terminal_windows:
+        names, selected = [], None
+        for t in w.tabs:
+            for s in t.sessions:
+                n = await var(s, "user.deskchat")
+                if n:
+                    names.append(n)
+                    if t is w.current_tab:
+                        selected = n
+        if names:
+            return names, selected
+    return [], None
+
+
+async def desk_geometry(app):
+    """Window frame, fullscreen flag, and each chat's width in columns (where
+    the divider is), for the desk window."""
+    found = await find_chat(app)
+    if not found:
+        return None
+    window = found[0]
+    f = await window.async_get_frame()
+    widths = {}
+    for t in window.tabs:
+        chat = await desk_chat_session(t)
+        if chat and len(t.sessions) > 1:
+            widths[await var(chat, "user.deskchat")] = chat.grid_size.width
+    return {"frame": [f.origin.x, f.origin.y, f.size.width, f.size.height],
+            "fullscreen": await window.async_get_fullscreen(),
+            "widths": widths}
+
+
+def save_session(names, selected, geometry=None):
+    # Never save an empty desk: closing the window should leave the last
+    # layout in place for `desk` to restore.
+    if not names:
+        return
+    old = load_session()
+    data = {"chats": names, "selected": selected}
+    if restoring():
+        return  # a restore is building the desk; its sizes are temporary
+    if geometry:
+        # Keep widths of chats that are open but momentarily unmeasured.
+        geometry["widths"] = {**{k: v for k, v in old.get("widths", {}).items() if k in names},
+                              **geometry["widths"]}
+        data.update(geometry)
+    else:
+        data.update({k: old[k] for k in ("frame", "fullscreen", "widths") if k in old})
+    if old == data:
+        return
+    tmp = SESSION.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    tmp.replace(SESSION)
+
+
+def load_session():
+    try:
+        return json.loads(SESSION.read_text())
+    except Exception:
+        return {"chats": [], "selected": None}
+
+
+def load_settings():
+    try:
+        return json.loads(SETTINGS.read_text())
+    except Exception:
+        return {}
+
+
+def keep_live():
+    return set(load_settings().get("keep_live", []))
+
+
+def pauses(name):
+    """Every desk chat's pages are blanked while its tab is hidden, unless the
+    chat is exempted. Two WebGPU pages running at once hung the GPU and froze
+    the Mac (2026-12-03), so pausing is the default: new projects are covered
+    without anyone remembering to turn it on."""
+    return bool(name) and name not in keep_live()
+
+
+def set_pause(name, on):
+    settings = load_settings()
+    names = set(settings.get("keep_live", []))
+    (names.discard if on else names.add)(name)
+    settings["keep_live"] = sorted(names)
+    settings.pop("pause_hidden", None)
+    SETTINGS.write_text(json.dumps(settings, indent=2, ensure_ascii=False))
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+# ---------- layout helpers ----------
+
+async def browser_panes(tab):
+    """Browser sessions in a tab, ordered by their desk pane number."""
+    panes = []
+    for s in tab.sessions:
+        n = await s.async_get_variable("user.deskpane")
+        if n:
+            panes.append((int(n), s))
+    return [s for _, s in sorted(panes, key=lambda p: p[0])]
+
+
+async def add_browser(chat, tab, url):
+    """Add a browser pane to the right of the chat (stacked under existing ones)."""
+    existing = await browser_panes(tab)
+    if existing:
+        new = await existing[-1].async_split_pane(vertical=False, profile=BROWSER_PROFILE)
+    else:
+        new = await chat.async_split_pane(vertical=True, profile=BROWSER_PROFILE)
+    await new.async_set_variable("user.deskpane", str(len(existing) + 1))
+    if url:
+        await new.async_load_url(url)
+    return new
+
+
+async def set_divider(chat, tab, cols):
+    """Move the divider so the chat is cols columns wide, keeping the window
+    the same size. Tab.async_update_layout resizes the window to fit every
+    pane's preferred size, so the browser panes must shrink or grow by what
+    the chat gains or loses. Browser panes measure width in points, the chat
+    in columns, so convert using the chat's column width in points."""
+    panes = await browser_panes(tab)
+    if not panes:
+        return
+    window = tab.window if hasattr(tab, "window") else None
+    c = chat.grid_size.width
+    b = panes[0].grid_size.width
+    if window is None:
+        app = await iterm2.async_get_app(chat.connection)
+        window = app.get_window_for_tab(tab.tab_id)
+    frame = await window.async_get_frame()
+    point_per_col = (frame.size.width - 10 - b) / max(c, 1)
+    new_b = int(round(b + point_per_col * (c - cols)))
+    chat.preferred_size = iterm2.Size(int(cols), chat.grid_size.height)
+    for p in panes:
+        p.preferred_size = iterm2.Size(max(100, new_b), p.grid_size.height)
+    await tab.async_update_layout()
+
+
+async def size_chat(chat, tab, total_cols):
+    """Make the chat CHAT_FRACTION of the tab's width (total_cols columns wide
+    when the chat had the whole tab)."""
+    await set_divider(chat, tab, max(40, int(total_cols * CHAT_FRACTION)))
+
+
+# ---------- Chrome mode ----------
+
+async def browser_of(session):
+    """'chrome' (a docked Chrome window per chat) or 'webkit' (iTerm2 panes)."""
+    return await session.async_get_variable("user.deskbrowser") or "webkit"
+
+
+async def dock(window):
+    """Put the desk window in the left quarter of the screen, beside the Chrome windows."""
+    x, y, w, h = await asyncio.to_thread(chrome.iterm_frame)
+    if await window.async_get_fullscreen():
+        await window.async_set_fullscreen(False)
+        await asyncio.sleep(1)
+    await window.async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(w, h)))
+
+
+async def chrome_front(name, urls=()):
+    """Make sure chat name has its Chrome window, bring it forward, load urls."""
+    wid = await asyncio.to_thread(chrome.ensure_window, name, list(urls) or saved_urls(name))
+    if not wid:
+        return None
+    await asyncio.to_thread(chrome.raise_window, wid)
+    return wid
+
+
+# ---------- desk <project> ----------
+
+CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
+              " || claude --dangerously-skip-permissions; exec zsh -l")
+
+
+def chat_command(args):
+    if args.cmd_override:  # testing: run something other than claude, locally
+        inner = f"cd {shlex.quote(str(args.local_dir or Path.home()))} && {args.cmd_override}"
+    elif args.local_dir:
+        inner = f"cd {shlex.quote(str(args.local_dir))} && {CLAUDE_CMD}"
+    else:  # mini: deskattach finds ~/projects/<name> or ~/<name> there
+        return " ".join(shlex.quote(c) for c in [str(MINI), "--chat", args.name])
+    return " ".join(shlex.quote(c) for c in ["/bin/zsh", "-lc", inner])
+
+
+async def find_chat(app, name=None):
+    """(window, tab, session) of the desk chat called name, or any desk chat if name is None."""
+    for w in app.terminal_windows:
+        for t in w.tabs:
+            for s in t.sessions:
+                chat = await var(s, "user.deskchat")
+                if chat and (name is None or chat == name):
+                    return w, t, s
+    return None
+
+
+async def cmd_open(connection, args):
+    app = await iterm2.async_get_app(connection)
+    urls = [normalize(u) for u in args.urls]
+    for i, url in enumerate(urls, 1):
+        remember(args.name, i, url)
+
+    found = await find_chat(app, args.name)
+    if found:  # already open: switch to it, load any URLs given
+        _w, tab, chat = found
+        await chat.async_activate(select_tab=True, order_window_front=True)
+        if await browser_of(chat) == "chrome":
+            wid = await chrome_front(args.name)
+            for i, url in enumerate(urls, 1):
+                await asyncio.to_thread(chrome.show, wid, i, url)
+            return
+        panes = await browser_panes(tab)
+        for i, url in enumerate(urls):
+            if i < len(panes):
+                await panes[i].async_load_url(url)
+            else:
+                await add_browser(chat, tab, url)
+        return
+
+    other = await find_chat(app)
+    if other is None:
+        window = await iterm2.Window.async_create(connection, command=chat_command(args))
+        await window.async_set_title("desk")
+        x, y, w, h = load_session().get("frame") or (await asyncio.to_thread(chrome.workspace))[:4]
+        await window.async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(int(w), int(h))))
+        await asyncio.sleep(0.5)
+        await app.async_refresh()
+        tab = window.current_tab
+    else:
+        tab = await other[0].async_create_tab(command=chat_command(args))
+    chat = tab.current_session
+    total_cols = chat.grid_size.width
+    where = "local" if args.local_dir else "mini"
+    await tab.async_set_title(args.name)
+    await chat.async_set_name(args.name)
+    await chat.async_set_variable("user.deskchat", args.name)
+    await chat.async_set_variable("user.deskwhere", where)
+    kind = "chrome" if args.chrome else "webkit"
+    await chat.async_set_variable("user.deskbrowser", kind)
+
+    if kind == "chrome":
+        window = app.get_window_for_tab(tab.tab_id)
+        await dock(window)
+        await chrome_front(args.name, urls)
+        await chat.async_activate(select_tab=True, order_window_front=True)
+        return
+    for url in urls or saved_urls(args.name) or [None]:
+        await add_browser(chat, tab, url)
+    if other:  # match the chats already in the desk window
+        await set_divider(chat, tab, other[2].grid_size.width)
+    else:
+        await size_chat(chat, tab, total_cols)
+    await chat.async_activate(select_tab=True, order_window_front=True)
+
+
+def chat_args(name):
+    """The arguments `desk <name>` would get, for opening a chat by name."""
+    local = Path.home() / "projects" / name
+    return argparse.Namespace(name=name, urls=[], chrome=False, cmd_override=None,
+                              local_dir=local if local.is_dir() else None)
+
+
+async def cmd_restore(connection):
+    """`desk` with no project: reopen the saved desk — every chat, in order,
+    with its pages — and select the tab that was selected."""
+    session = load_session()
+    if not session["chats"]:
+        sys.exit("nothing saved yet: open chats with `desk <project>`")
+    RESTORING.touch()
+    try:
+        await restore(connection, session)
+    finally:
+        RESTORING.unlink(missing_ok=True)
+
+
+async def restore(connection, session):
+    for name in session["chats"]:
+        await cmd_open(connection, chat_args(name))
+    app = await iterm2.async_get_app(connection)
+    # iTerm2 resizes the window as tabs are added, so set the saved frame
+    # again now that they all exist, and let it settle before the dividers.
+    found = await find_chat(app)
+    if found and session.get("frame"):
+        x, y, w, h = session["frame"]
+        await found[0].async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(w, h)))
+        await found[0].async_set_title("desk")
+        await asyncio.sleep(1)
+        await app.async_refresh()
+    # Put each divider back. iTerm2 only lays out the visible tab reliably, so
+    # show each tab while sizing it.
+    for name, cols in session.get("widths", {}).items():
+        found = await find_chat(app, name)
+        if not found:
+            continue
+        _w, tab, chat = found
+        await chat.async_activate(select_tab=True, order_window_front=False)
+        await asyncio.sleep(0.4)
+        await app.async_refresh()
+        chat = app.get_session_by_id(chat.session_id)
+        tab = app.get_tab_by_id(tab.tab_id)
+        await set_divider(chat, tab, int(cols))
+    found = await find_chat(app)
+    if found and session.get("frame"):  # undo any small drift from the layout passes
+        x, y, w, h = session["frame"]
+        await found[0].async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(w, h)))
+    selected = session.get("selected")
+    found = await find_chat(app, selected) if selected else None
+    if found:
+        # Tab switches from the passes above can land after this one, so
+        # settle first and check that the right tab ended up selected.
+        for _ in range(3):
+            await asyncio.sleep(0.5)
+            await found[2].async_activate(select_tab=True, order_window_front=True)
+            await asyncio.sleep(0.5)
+            await app.async_refresh()
+            if (await desk_layout(app))[1] == selected:
+                break
+        if session.get("fullscreen") and not await found[0].async_get_fullscreen():
+            await found[0].async_set_fullscreen(True)
+
+
+async def cmd_adopt(connection, name, urls):
+    """Turn the tab this command runs in into the desk chat <name>: add browser
+    panes, size the chat, and move the tab into the desk window."""
+    session_id = os.environ.get("ITERM_SESSION_ID", "").split(":")[-1]
+    app = await iterm2.async_get_app(connection)
+    chat = app.get_session_by_id(session_id)
+    if chat is None:
+        sys.exit("desk adopt: run this inside an iTerm2 session")
+    window, tab = app.get_window_and_tab_for_session(chat)
+    found = await find_chat(app, name)
+    if found and found[2] is not chat:
+        sys.exit(f"desk adopt: a chat called {name} is already open")
+    other = await find_chat(app)
+    if other and other[0] is not window:  # join the desk window first
+        dest = other[0]
+        await dest.async_set_tabs(list(dest.tabs) + [tab])
+        await asyncio.sleep(0.5)
+        await app.async_refresh()
+        chat = app.get_session_by_id(session_id)
+        _w, tab = app.get_window_and_tab_for_session(chat)
+    total_cols = chat.grid_size.width
+    await tab.async_set_title(name)
+    await chat.async_set_variable("user.deskchat", name)
+    await chat.async_set_variable("user.deskwhere", "local")
+    await chat.async_set_variable("user.deskbrowser", "webkit")
+    urls = [normalize(u) for u in urls] or saved_urls(name)
+    for i, url in enumerate(urls, 1):
+        remember(name, i, url)
+        await add_browser(chat, tab, url)
+    if other and other[2] is not chat:
+        # A moved tab still reports its old window's size, so copy the width
+        # of a chat already in the desk window instead.
+        await set_divider(chat, tab, other[2].grid_size.width)
+    else:
+        await size_chat(chat, tab, total_cols)
+    await chat.async_activate(select_tab=True, order_window_front=True)
+
+
+async def cmd_migrate(connection, target):
+    """Switch every open desk chat to target: 'webkit' (iTerm2 browser panes
+    in the tab) or 'chrome' (a docked Chrome window per chat)."""
+    app = await iterm2.async_get_app(connection)
+    # Clicked links: iTerm2's own browser for webkit, the default browser for chrome.
+    await iterm2.async_set_preference(connection, "NoSyncOpenLinksInApp", target == "webkit")
+    desk_window, current = None, None
+    for w in app.terminal_windows:
+        for t in w.tabs:
+            chat = await desk_chat_session(t)
+            if not chat:
+                continue
+            desk_window = w
+            name = await chat.async_get_variable("user.deskchat")
+            if t is w.current_tab:
+                current = name
+            if await browser_of(chat) == target:
+                continue
+            await chat.async_set_variable("user.deskbrowser", target)
+            if target == "chrome":
+                for pane in await browser_panes(t):
+                    await pane.async_close(force=True)
+                await asyncio.to_thread(chrome.ensure_window, name, saved_urls(name))
+            else:
+                await asyncio.to_thread(chrome.close_window, name)
+            print(f"{name}: now {target}")
+    if desk_window is None:
+        sys.exit("no desk chats open")
+    if target == "chrome":
+        await dock(desk_window)
+        if current:
+            await chrome_front(current)
+        return
+    # webkit: give the desk window the whole screen back, then add the panes.
+    x, y, w, h, _ = await asyncio.to_thread(chrome.workspace)
+    await desk_window.async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(int(w), int(h))))
+    await asyncio.sleep(0.5)
+    await app.async_refresh()
+    for t in desk_window.tabs:
+        chat = await desk_chat_session(t)
+        if chat and not await browser_panes(t):
+            name = await chat.async_get_variable("user.deskchat")
+            total = chat.grid_size.width
+            for url in saved_urls(name) or [None]:
+                await add_browser(chat, t, url)
+            await size_chat(chat, t, total)
+
+
+def normalize(url):
+    return url if "://" in url else "https://" + url
+
+
+# ---------- desk watch ----------
+
+async def handle_show(app, session_id, value):
+    try:
+        # iTerm2 base64-decodes SetUserVar values itself.
+        pane, _nonce, url = value.split("|", 2)
+        pane = max(1, int(pane))
+    except Exception as e:
+        log(f"bad deskshow value from {session_id}: {e}")
+        return
+    session = app.get_session_by_id(session_id)
+    if session is None:
+        return
+    _window, tab = app.get_window_and_tab_for_session(session)
+    name = await session.async_get_variable("user.deskchat")
+    if name and await browser_of(session) == "chrome":
+        log(f"{name}: chrome tab {pane} <- {url}")
+        remember(name, pane, url)
+        wid = await asyncio.to_thread(chrome.ensure_window, name, saved_urls(name))
+        await asyncio.to_thread(chrome.show, wid, pane, url)
+        return
+    panes = await browser_panes(tab)
+    added = False
+    while len(panes) < pane:
+        await add_browser(session, tab, None)
+        panes = await browser_panes(tab)
+        added = True
+    if added:
+        await size_chat(session, tab, sum(s.grid_size.width for s in tab.sessions))
+    log(f"{session_id}: pane {pane} <- {url}")
+    remember(await session.async_get_variable("user.deskchat"), pane, url)
+    try:
+        await panes[pane - 1].async_load_url(url)
+    except Exception as e:
+        log(f"load_url failed: {e}")
+
+
+async def desk_chat_session(tab):
+    for s in tab.sessions:
+        if await var(s, "user.deskchat"):
+            return s
+    return None
+
+
+_capturing = set()
+
+
+async def capture_url(app, pane):
+    """Save the page a desk browser pane is showing. iTerm2 only exposes the
+    hostname, so read location.href with JavaScript; iTerm2 asks once per site
+    before allowing that."""
+    if pane.session_id in _capturing:
+        return
+    _capturing.add(pane.session_id)
+    try:
+        number = await pane.async_get_variable("user.deskpane")
+        if not number or not await pane.async_get_variable("hostname"):
+            return  # not a desk pane, or not showing a web page
+        _w, tab = app.get_window_and_tab_for_session(pane)
+        chat = await desk_chat_session(tab) if tab else None
+        name = await chat.async_get_variable("user.deskchat") if chat else None
+        if not name:
+            return
+        url = await pane.async_eval_javascript("return location.href", timeout=120)
+        if isinstance(url, str) and url.startswith("http") and not url.startswith(BLANK):
+            if saved_urls(name)[int(number) - 1:int(number)] != [url]:
+                remember(name, number, url)
+                log(f"{name}: pane {number} is now {url}")
+    except Exception as e:
+        log(f"capture_url: {e}")
+    finally:
+        _capturing.discard(pane.session_id)
+
+
+async def watch_pane(connection, app, session_id):
+    """Save a desk browser pane's page whenever its title or host changes."""
+    await asyncio.sleep(2)  # desk sets user.deskpane just after creating the pane
+    pane = app.get_session_by_id(session_id)
+    if pane is None or not await pane.async_get_variable("user.deskpane"):
+        return
+
+    async def on_change(variable):
+        async with iterm2.VariableMonitor(
+            connection, iterm2.VariableScopes.SESSION, variable, session_id
+        ) as mon:
+            while True:
+                await mon.async_get()
+                await asyncio.sleep(1)  # let the page settle
+                p = app.get_session_by_id(session_id)
+                if p:
+                    asyncio.create_task(capture_url(app, p))
+
+    await asyncio.gather(on_change("name"), on_change("hostname"))
+
+
+BLANK = "http://localhost:8700/paused"  # served by the mgr dashboard; about:blank is refused by load_url
+
+
+async def blank_pane(pane, name):
+    """Navigate a pane to the paused page. Some pages ignore a plain load (a
+    beforeunload handler, say), so navigate from inside the page first."""
+    try:
+        await pane.async_eval_javascript(
+            f"window.onbeforeunload = null; setTimeout(() => location.replace({json.dumps(BLANK)}), 0); return true",
+            timeout=20)
+        return
+    except Exception as e:
+        log(f"pause {name}: in-page navigation failed ({e}); trying load_url")
+    try:
+        await pane.async_load_url(BLANK)
+    except Exception as e:
+        log(f"pause {name}: {e}")
+
+
+_tab_locks = {}
+
+
+def tab_lock(name):
+    """Pause and resume of one chat take turns, so a quick switch back can't
+    blank the tab you're looking at."""
+    return _tab_locks.setdefault(name, asyncio.Lock())
+
+
+def is_showing(app, tab):
+    window = app.get_window_for_tab(tab.tab_id)
+    return bool(window and window.current_tab and window.current_tab.tab_id == tab.tab_id)
+
+
+async def leave_tab(app, tab):
+    """Save the pages of the tab being left; blank them if its chat is paused when hidden."""
+    chat = await desk_chat_session(tab)
+    if not chat:
+        return
+    name = await var(chat, "user.deskchat")
+    panes = await browser_panes(tab)
+    if not pauses(name):
+        for pane in panes:
+            asyncio.create_task(capture_url(app, pane))
+        return
+    async with tab_lock(name):
+        if await var(chat, "user.deskpaused"):
+            return
+        for pane in panes:
+            await capture_url(app, pane)  # save first, then blank
+        if is_showing(app, tab):
+            return  # switched back while saving
+        for pane in panes:
+            await blank_pane(pane, name)
+        await chat.async_set_variable("user.deskpaused", "1")
+        log(f"{name}: paused (tab hidden)")
+
+
+async def enter_tab(app, tab):
+    """Reload the pages of a paused chat when its tab is shown again."""
+    chat = await desk_chat_session(tab)
+    if not chat:
+        return
+    name = await var(chat, "user.deskchat")
+    async with tab_lock(name):
+        if not await var(chat, "user.deskpaused"):
+            return
+        await chat.async_set_variable("user.deskpaused", "")
+        for pane, url in zip(await browser_panes(tab), saved_urls(name)):
+            try:
+                await pane.async_load_url(url)
+            except Exception as e:
+                log(f"resume {name}: {e}")
+        log(f"{name}: resumed")
+
+
+async def adopt_link_tab(app, session_id, last_desk_tab):
+    """A link clicked in a desk chat, or in one of its pages, opens a new browser tab. Pull that page into
+    the chat's right-hand pane instead, and close the extra tab."""
+    # Act as soon as iTerm2 has put the session in a tab: every moment the new
+    # tab is showing is visible as a flash.
+    for _ in range(50):
+        s = app.get_session_by_id(session_id)
+        window, tab = app.get_window_and_tab_for_session(s) if s else (None, None)
+        if tab is not None:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        return
+    if len(tab.sessions) != 1:
+        return
+    if await s.async_get_variable("user.deskpane"):
+        return
+    profile = await s.async_get_profile()
+    if profile.all_properties.get("Custom Command") != "Browser":
+        return
+    target = app.get_tab_by_id(last_desk_tab.get(window.window_id, ""))
+    if target is None or target is tab:
+        return
+    chat = await desk_chat_session(target)
+    if chat is None:
+        return
+
+    name = await chat.async_get_variable("user.deskchat")
+    url = profile.all_properties.get("Initial URL")
+    has_url = bool(url and url != "about:blank")
+    if has_url:  # switch back first, so the stray tab disappears from view at once
+        await chat.async_activate(select_tab=True, order_window_front=False)
+    panes = await browser_panes(target)
+    # Replace the pane the click came from if it was a browser pane (a link in
+    # a page); otherwise (a link in the chat) the first pane.
+    if target.current_session in panes:
+        panes.remove(target.current_session)
+        panes.insert(0, target.current_session)
+    if has_url:
+        # Best case: load the link in the existing pane, so Back still works.
+        log(f"link tab: loading {url} in {name}'s pane")
+        number = await panes[0].async_get_variable("user.deskpane") if panes else "1"
+        remember(name, number, url)
+        await s.async_close(force=True)
+        if panes:
+            await panes[0].async_load_url(url)
+        else:
+            await add_browser(chat, target, url)
+    else:
+        # No URL available: move the new page into the pane's place.
+        log(f"link tab: no URL in profile; moving page into {name}'s pane")
+        total = sum(x.grid_size.width for x in target.sessions)
+        if panes:
+            number = await panes[0].async_get_variable("user.deskpane")
+            await app.async_move_session_beside(s, panes[0], iterm2.NavigationDirection.BELOW)
+            await panes[0].async_close(force=True)
+        else:
+            number = "1"
+            await app.async_move_session_beside(s, chat, iterm2.NavigationDirection.RIGHT)
+        await s.async_set_variable("user.deskpane", number)
+        await size_chat(chat, target, total)
+    await chat.async_activate(select_tab=True, order_window_front=False)
+
+
+async def cmd_watch(connection):
+    app = await iterm2.async_get_app(connection)
+    last_desk_tab = {}  # window_id -> tab_id of the desk chat tab last selected
+    previous_tab = {"id": None}  # the tab selected before the current one
+
+    async def per_session(session_id):
+        asyncio.create_task(watch_pane(connection, app, session_id))
+        async with iterm2.VariableMonitor(
+            connection, iterm2.VariableScopes.SESSION, "user.deskshow", session_id
+        ) as mon:
+            while True:
+                value = await mon.async_get()
+                if value:
+                    asyncio.create_task(handle_show(app, session_id, value))
+
+    async def track_focus():
+        async with iterm2.FocusMonitor(connection) as mon:
+            while True:
+                update = await mon.async_get_next_update()
+                if update.selected_tab_changed:
+                    save_session(*await desk_layout(app))
+                    tab_id = update.selected_tab_changed.tab_id
+                    tab = app.get_tab_by_id(tab_id)
+                    left = app.get_tab_by_id(previous_tab["id"] or "")
+                    if left and left.tab_id != tab_id:
+                        asyncio.create_task(leave_tab(app, left))
+                    if tab:
+                        asyncio.create_task(enter_tab(app, tab))
+                    previous_tab["id"] = tab_id
+                    chat = await desk_chat_session(tab) if tab else None
+                    if chat:
+                        window = app.get_window_for_tab(tab_id)
+                        if window:
+                            last_desk_tab[window.window_id] = tab_id
+                        if await browser_of(chat) == "chrome":
+                            name = await chat.async_get_variable("user.deskchat")
+                            asyncio.create_task(chrome_front(name))
+
+    async def track_layout():
+        async with iterm2.LayoutChangeMonitor(connection) as mon:
+            while True:
+                await mon.async_get()
+                save_session(*await desk_layout(app))
+
+    async def track_geometry():
+        # Resizing the window or dragging a divider sends no event, so check
+        # every few seconds.
+        while True:
+            await asyncio.sleep(5)
+            try:
+                names, selected = await desk_layout(app)
+                if names:
+                    save_session(names, selected, await desk_geometry(app))
+            except Exception as e:
+                log(f"track_geometry: {e}")
+
+    async def watch_new_sessions():
+        async with iterm2.NewSessionMonitor(connection) as mon:
+            while True:
+                session_id = await mon.async_get()
+                asyncio.create_task(adopt_link_tab(app, session_id, last_desk_tab))
+
+    # Seed: the currently selected tab in each window, if it's a desk chat.
+    for w in app.terminal_windows:
+        if w.current_tab and await desk_chat_session(w.current_tab):
+            last_desk_tab[w.window_id] = w.current_tab.tab_id
+
+    for w in app.terminal_windows:
+        for t in w.tabs:
+            chat = await desk_chat_session(t)
+            if chat and t is not w.current_tab and pauses(await var(chat, "user.deskchat")):
+                asyncio.create_task(leave_tab(app, t))
+        if w.current_tab and await desk_chat_session(w.current_tab):
+            previous_tab["id"] = w.current_tab.tab_id
+
+    log("desk watcher running")
+    asyncio.create_task(track_focus())
+    asyncio.create_task(watch_new_sessions())
+    asyncio.create_task(track_layout())
+    asyncio.create_task(track_geometry())
+    save_session(*await desk_layout(app))
+    await iterm2.EachSessionOnceMonitor.async_foreach_session_create_task(app, per_session)
+    await asyncio.Future()  # run until iTerm2 goes away
+
+
+def watcher_running():
+    try:
+        os.kill(int(PIDFILE.read_text()), 0)
+        return True
+    except Exception:
+        return False
+
+
+def start_watcher():
+    if watcher_running():
+        return
+    if LAUNCH_PLIST.exists():  # launchd owns the watcher: ask it to start
+        subprocess.run(["launchctl", "kickstart", f"gui/{os.getuid()}/{LAUNCH_LABEL}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    with open(LOGFILE, "a") as logf:
+        subprocess.Popen(
+            [sys.executable, __file__, "watch"],
+            stdout=logf, stderr=logf, stdin=subprocess.DEVNULL, start_new_session=True,
+        )
+
+
+def run_watcher():
+    # One watcher at a time, or every link and show would be handled twice. A
+    # second copy waits for the lock instead of exiting, so launchd doesn't
+    # keep restarting it.
+    lock = open(LOCKFILE, "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    PIDFILE.write_text(str(os.getpid()))
+    # retry: wait for iTerm2 to be running (e.g. at login). If iTerm2 quits,
+    # this exits and launchd starts a fresh copy, which waits again.
+    iterm2.run_forever(cmd_watch, retry=True)
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv[:1] == ["watch"]:
+        run_watcher()
+        return
+    if argv[:1] == ["pause"]:
+        if len(argv) != 3 or argv[2] not in ("on", "off"):
+            sys.exit("usage: desk pause <chat> on|off   (on, the default: blank the chat's pages while its tab is hidden;\n"
+                     "off: keep them running, for pages with no heavy GPU work)\n"
+                     f"kept running: {', '.join(sorted(keep_live())) or 'none'}; every other chat pauses")
+        set_pause(argv[1], argv[2] == "on")
+        print(f"{argv[1]}: pause when hidden {argv[2]}; restart the watcher to apply: "
+              "launchctl kickstart -k gui/$(id -u)/org.mgr.desk-watch")
+        return
+    if argv[:1] == ["migrate"]:
+        target = argv[1] if len(argv) > 1 else ""
+        if target not in ("webkit", "chrome"):
+            sys.exit("usage: desk migrate webkit|chrome")
+        iterm2.run_until_complete(lambda c: cmd_migrate(c, target))
+        return
+    if argv[:1] == ["adopt"]:
+        if len(argv) < 2:
+            sys.exit("usage: desk adopt <name> [url ...]   (turns this tab into a desk chat)")
+        iterm2.run_until_complete(lambda c: cmd_adopt(c, argv[1], argv[2:]))
+        return
+    ap = argparse.ArgumentParser(prog="desk", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("name", nargs="?", help="project: ~/projects/<name> here, else on the mini (omit to restore the saved desk)")
+    ap.add_argument("urls", nargs="*", help="pages for the right-hand pane(s)")
+    ap.add_argument("--chrome", action="store_true",
+                    help="use a docked Chrome window instead of iTerm2's built-in (WebKit) panes")
+    ap.add_argument("--cmd", dest="cmd_override", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    if args.name is None:
+        start_watcher()
+        iterm2.run_until_complete(cmd_restore)
+        return
+    if not args.name or "/" in args.name or args.name.startswith("-"):
+        ap.error(f"bad project name {args.name!r}")
+    local = Path.home() / "projects" / args.name
+    args.local_dir = local if local.is_dir() else None
+
+    start_watcher()
+    iterm2.run_until_complete(lambda c: cmd_open(c, args))
+
+
+if __name__ == "__main__":
+    main()

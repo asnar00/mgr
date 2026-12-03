@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""mgr dashboard — a localhost page for everything about managing this machine.
+
+Run: python3 server.py   (serves http://localhost:8700, localhost only)
+
+The page is a set of panels. Each panel is a function decorated with @panel
+that returns a dict: {"title": str, "rows": [[label, value], ...]} plus any of
+"items" (list of str), "table" ({"cols": [...], "rows": [[...]]}),
+"markdown" (str), "status" ("ok" | "warn" | "bad"), "note" (str).
+Slow panels can pass every=<seconds> to be refreshed in the background
+instead of on each request. To add something to the dashboard, add a panel.
+Standard library only.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MGR = HERE.parent
+PORT = 8700
+
+
+def mini_address():
+    """The mini's user@host, read from ~/.local/bin/mini (kept out of this public repo)."""
+    try:
+        m = re.search(r'^MINI=["\']?([^"\'\s]+)', (Path.home() / ".local/bin/mini").read_text(), re.M)
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+MINI = mini_address()
+
+PANELS = []  # (name, fn, every)
+_cache = {}  # name -> (time, result) for background panels
+
+
+def panel(name, every=None):
+    def deco(fn):
+        PANELS.append((name, fn, every))
+        return fn
+    return deco
+
+
+def sh(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True,
+                              text=True, timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+def human(n):
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
+def ago(seconds):
+    seconds = int(seconds)
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    return f"{d}d {h}h" if d else f"{h}h {m}m" if h else f"{m}m"
+
+
+# ---------------------------------------------------------------- panels
+
+@panel("mac")
+def mac():
+    boot = re.search(r"sec = (\d+)", sh("sysctl -n kern.boottime"))
+    up = ago(time.time() - int(boot.group(1))) if boot else "?"
+    load = sh("sysctl -n vm.loadavg").strip("{} ")
+    mem_total = int(sh("sysctl -n hw.memsize") or 0)
+    free_pct = re.search(r"free percentage: (\d+)%", sh("memory_pressure", timeout=5))
+    disk = shutil.disk_usage("/System/Volumes/Data")
+    batt = sh("pmset -g batt")
+    bm = re.search(r"(\d+)%; ([^;]+)", batt)
+    disk_pct = disk.used / disk.total * 100
+    rows = [
+        ["macOS", sh("sw_vers -productVersion")],
+        ["Uptime", up],
+        ["Load", load],
+        ["Memory", f"{human(mem_total)}, {free_pct.group(1)}% free" if free_pct else human(mem_total)],
+        ["Disk", f"{human(disk.free)} free of {human(disk.total)} ({disk_pct:.0f}% used)"],
+    ]
+    if bm:
+        rows.append(["Battery", f"{bm.group(1)}%, {bm.group(2)}"])
+    procs = sh("ps -Aceo pcpu,pmem,comm -r").splitlines()[1:7]
+    table = {"cols": ["CPU %", "Mem %", "Process"],
+             "rows": [p.split(None, 2) for p in procs]}
+    status = "bad" if disk_pct > 95 else "warn" if disk_pct > 85 else "ok"
+    return {"title": f"This Mac · {os.uname().nodename.split('.')[0]}",
+            "rows": rows, "table": table, "status": status}
+
+
+@panel("mini", every=60)
+def mini():
+    script = r"""
+boot=$(sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+).*/\1/')
+echo UP $(( $(date +%s) - boot ))
+echo LOAD $(sysctl -n vm.loadavg)
+df -k /System/Volumes/Data | tail -1 | awk '{print "DISK", $2, $4}'
+for f in ~/.dtach/*.sock; do [ -S "$f" ] && echo CHAT $(basename "$f" .sock); done
+echo CLAUDES $(pgrep -x claude | wc -l)
+"""
+    t0 = time.time()
+    try:  # the script goes over stdin, so no shell quoting to get wrong
+        out = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", MINI, "sh -s"],
+                             input=script, capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        out = ""
+    if not out:
+        return {"title": "Mac mini", "status": "bad", "rows": [["Status", "unreachable"]]}
+    vals, chats = {}, []
+    for line in out.splitlines():
+        key, _, rest = line.partition(" ")
+        if key == "CHAT":
+            chats.append(rest)
+        else:
+            vals[key] = rest
+    rows = [["Status", f"reachable ({(time.time() - t0) * 1000:.0f} ms)"]]
+    if vals.get("UP", "").isdigit():
+        rows.append(["Uptime", ago(int(vals["UP"]))])
+    rows.append(["Load", vals.get("LOAD", "?").strip("{} ")])
+    status = "ok"
+    if "DISK" in vals:
+        total, free = (int(x) * 1024 for x in vals["DISK"].split())
+        pct = (1 - free / total) * 100
+        rows.append(["Disk", f"{human(free)} free of {human(total)} ({pct:.0f}% used)"])
+        status = "bad" if pct > 95 else "warn" if pct > 85 else "ok"
+    rows.append(["Claude processes", vals.get("CLAUDES", "?").strip()])
+    return {"title": "Mac mini", "rows": rows, "status": status,
+            "items": [f"desk chat: {c}" for c in chats] or ["no persistent desk chats"]}
+
+
+@panel("desk")
+def desk():
+    info = sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.desk-watch"])
+    state = re.search(r"^\s*state = (\w+)", info, re.M)
+    running = bool(state and state.group(1) == "running")
+    try:
+        saved = json.loads((MGR / "desk/state.json").read_text())
+    except Exception:
+        saved = {}
+    local = {p.name for p in (Path.home() / "projects").iterdir() if p.is_dir()}
+    table = {"cols": ["Chat", "Runs on", "Pages"],
+             "rows": [[name, "this Mac" if name in local else "mini",
+                       " · ".join(panes[k] for k in sorted(panes, key=int))]
+                      for name, panes in sorted(saved.items())]}
+    log = (MGR / "desk/watch.log")
+    last = log.read_text().strip().splitlines()[-1] if log.exists() else ""
+    return {"title": "Desk", "status": "ok" if running else "bad",
+            "rows": [["Watcher", "running" if running else "not running"],
+                     ["Last log line", last]],
+            "table": table, "note": "desk <project> [url…] opens or switches to a chat"}
+
+
+@panel("blocker")
+def blocker():
+    hosts = Path("/etc/hosts").read_text()
+    m = re.search(r"# >>> mgr blocksites >>>\n(.*?)# <<< mgr blocksites <<<", hosts, re.S)
+    if not m:
+        return {"title": "Site blocker", "status": "warn",
+                "rows": [["Status", "off"]],
+                "note": "sudo ~/projects/mgr/blocksites.sh to turn on"}
+    sites = sorted({line.split()[1] for line in m.group(1).splitlines() if line.strip()})
+    roots = sorted({".".join(s.split(".")[-2:]) for s in sites})
+    return {"title": "Site blocker", "status": "ok",
+            "rows": [["Status", "on"], ["Blocking", ", ".join(roots)],
+                     ["Hostnames", str(len(sites))]],
+            "note": "sudo ~/projects/mgr/blocksites.sh --off to turn off"}
+
+
+def launchd_jobs(listing):
+    """Parse `launchctl list` into (label, state, detail, rank), skipping Apple's
+    own jobs and per-app instances. rank orders failures first."""
+    jobs = []
+    for line in listing.splitlines()[1:]:
+        parts = line.split(None, 2)
+        if len(parts) != 3:
+            continue
+        pid, status, label = parts
+        if label.startswith(("com.apple.", "application.")):
+            continue
+        code = int(status) if status.lstrip("-").isdigit() else 0
+        if pid != "-":
+            jobs.append((label, "running", f"pid {pid}", 3))
+        elif code > 0:
+            jobs.append((label, "failed", f"exit {code}", 0))
+        elif code < 0:
+            jobs.append((label, "stopped", f"signal {-code}", 1))
+        else:
+            jobs.append((label, "idle", "", 2))
+    return jobs
+
+
+@panel("services", every=60)
+def services():
+    here = launchd_jobs(sh(["launchctl", "list"]))
+    try:
+        there = launchd_jobs(subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", MINI, "launchctl list"],
+            capture_output=True, text=True, timeout=20).stdout)
+    except Exception:
+        there = []
+    rows = [["this Mac", *j] for j in here] + [["mini", *j] for j in there]
+    rows.sort(key=lambda r: (r[4], r[0], r[1]))
+    failed = [f"{r[0]}: {r[1]}" for r in rows if r[2] == "failed"]
+    return {"title": "Services (launchd)",
+            "status": "bad" if failed else "ok",
+            "rows": [["Failed", ", ".join(failed) or "none"],
+                     ["Running", str(sum(r[2] == "running" for r in rows))]],
+            "table": {"cols": ["Machine", "Service", "State", ""],
+                      "rows": [[r[0], r[1], r[2], r[3]] for r in rows]},
+            "note": "Apple's own jobs and per-app entries are hidden. Idle = last run exited cleanly (normal for scheduled jobs)."}
+
+
+@panel("wibni")
+def wibni():
+    f = MGR / "wibni.md"
+    return {"title": "Wouldn't it be nice if…",
+            "markdown": f.read_text() if f.exists() else "_nothing yet_"}
+
+
+# ---------------------------------------------------------------- serving
+
+def run_panel(name, fn):
+    try:
+        result = fn()
+    except Exception as e:
+        result = {"title": name, "status": "bad", "rows": [["Error", repr(e)]]}
+    result["name"] = name
+    result["updated"] = time.time()
+    return result
+
+
+def background(name, fn, every):
+    while True:
+        _cache[name] = run_panel(name, fn)
+        time.sleep(every)
+
+
+def status():
+    out = []
+    for name, fn, every in PANELS:
+        if every:
+            out.append(_cache.get(name) or {"name": name, "title": name, "rows": [["Status", "loading…"]]})
+        else:
+            out.append(run_panel(name, fn))
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api/status":
+            body, ctype = json.dumps(status()).encode(), "application/json"
+        elif self.path.startswith("/paused"):
+            # desk loads this into a paused chat's browser pane (stops heavy WebGPU pages)
+            body = ("<!DOCTYPE html><html><head><meta charset='utf-8'><title>paused</title><style>"
+                    "html{color-scheme:light dark}body{margin:0;height:100vh;display:grid;place-items:center;"
+                    "font:14px -apple-system,system-ui,sans-serif;color:#888;background:Canvas}</style></head>"
+                    "<body>paused while this tab is hidden</body></html>").encode()
+            ctype = "text/html; charset=utf-8"
+        elif self.path in ("/", "/index.html"):
+            body, ctype = (HERE / "index.html").read_bytes(), "text/html; charset=utf-8"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    for name, fn, every in PANELS:
+        if every:
+            threading.Thread(target=background, args=(name, fn, every), daemon=True).start()
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"mgr dashboard on http://localhost:{PORT}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

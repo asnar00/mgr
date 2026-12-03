@@ -1,0 +1,20 @@
+#!/bin/zsh -l
+# deskattach <project> — attach to the persistent chat for <project>, creating
+# it if it doesn't exist: in ~/projects/<project> or ~/<project>, run
+# `claude install` then `claude --dangerously-skip-permissions`.
+# Installed on the mini, where `mini --chat` runs it over ssh. dtach only keeps
+# the process alive and draws nothing itself, so iTerm2's own scrollback still
+# works; -r winch makes claude redraw on reattach; -E disables the detach key.
+name="$1"
+if [[ -z "$name" || "$name" == */* || "$name" == -* ]]; then
+  echo "deskattach: bad project name '$name'" >&2; exit 2
+fi
+for dir in ~/projects/"$name" ~/"$name" ""; do [[ -d "$dir" ]] && break; done
+if [[ -z "$dir" ]]; then
+  echo "deskattach: no project '$name' here (looked in ~/projects/$name and ~/$name)" >&2
+  exit 1
+fi
+mkdir -p ~/.dtach
+cd "$dir" || exit 1
+exec dtach -A ~/.dtach/"$name".sock -E -r winch \
+  zsh -lc 'claude install; claude --continue --dangerously-skip-permissions || claude --dangerously-skip-permissions; exec zsh -l'
