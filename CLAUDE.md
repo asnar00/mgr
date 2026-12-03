@@ -8,3 +8,5 @@ System management tasks run from here. Contents:
 - `wibni.md`: parked "wouldn't it be nice if" ideas.
 
 iTerm2 usually has live claude agents running. Never restart iTerm2, and never touch sessions you didn't create.
+
+This repo is public (github.com/asnar00/mgr): commit and push freely, but never commit addresses, usernames, passwords or other private details. The mini's address lives only in `~/.local/bin/mini`, and the dashboard reads it from there.
