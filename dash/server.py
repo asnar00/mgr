@@ -95,10 +95,12 @@ def mac():
     ]
     if bm:
         rows.append(["Battery", f"{bm.group(1)}%, {bm.group(2)}"])
+    awake = "state = running" in sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.awake"])
+    rows.append(["Sleep", "prevented (org.mgr.awake; screen may still sleep)" if awake else "allowed: org.mgr.awake not running"])
     procs = sh("ps -Aceo pcpu,pmem,comm -r").splitlines()[1:7]
     table = {"cols": ["CPU %", "Mem %", "Process"],
              "rows": [p.split(None, 2) for p in procs]}
-    status = "bad" if disk_pct > 95 else "warn" if disk_pct > 85 else "ok"
+    status = "bad" if disk_pct > 95 else "warn" if disk_pct > 85 or not awake else "ok"
     return {"title": f"This Mac · {os.uname().nodename.split('.')[0]}",
             "rows": rows, "table": table, "status": status}
 
