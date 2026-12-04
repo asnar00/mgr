@@ -19,6 +19,9 @@
   desk adopt <name> [URL ...]
       Turn the tab you run it in into the desk chat <name> (e.g. a claude
       session that's already running), and move it into the desk window.
+  desk gather
+      Bring desk tabs that were dragged out into their own windows back into
+      the desk window, in their saved order.
   desk pause <chat> on|off
       Every chat's pages are blanked while its tab isn't showing, and
       reloaded when you come back (two WebGPU pages running at once can hang
@@ -430,6 +433,34 @@ async def restore(connection, session):
                 break
         if session.get("fullscreen") and not await found[0].async_get_fullscreen():
             await found[0].async_set_fullscreen(True)
+
+
+async def cmd_gather(connection):
+    """Pull desk tabs that were dragged out into their own windows back into the
+    main desk window (the one with most chats), in saved order."""
+    app = await iterm2.async_get_app(connection)
+    wins = []
+    for w in app.terminal_windows:
+        chats = [t for t in w.tabs if await desk_chat_session(t)]
+        if chats:
+            wins.append((w, chats))
+    if not wins:
+        sys.exit("desk gather: no desk window open (run `desk` to restore it)")
+    main, _ = max(wins, key=lambda x: len(x[1]))
+    strays = [t for w, chats in wins if w is not main for t in chats]
+    if not strays:
+        print("desk gather: every chat is already in the desk window")
+        return
+    order = (load_session() or {}).get("chats", [])
+    names = {}
+    for t in list(main.tabs) + strays:
+        names[t.tab_id] = await var(await desk_chat_session(t), "user.deskchat") if await desk_chat_session(t) else ""
+    rank = lambda t: order.index(names[t.tab_id]) if names[t.tab_id] in order else len(order)
+    tabs = sorted(list(main.tabs) + strays, key=rank)
+    await main.async_set_tabs(tabs)
+    await strays[0].async_select()
+    await main.async_activate()
+    print("desk gather: brought back " + ", ".join(names[t.tab_id] for t in strays))
 
 
 async def cmd_adopt(connection, name, urls):
@@ -879,6 +910,9 @@ def main():
     argv = sys.argv[1:]
     if argv[:1] == ["watch"]:
         run_watcher()
+        return
+    if argv == ["gather"]:
+        iterm2.run_until_complete(cmd_gather)
         return
     if argv[:1] == ["pause"]:
         if len(argv) != 3 or argv[2] not in ("on", "off"):
