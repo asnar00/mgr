@@ -139,6 +139,9 @@ def diagnose():
     if verdict == "abnormal" and webkit:
         culprit = (f"Most likely cause: **WebGPU** pages in WebKit ({', '.join(gpu_apps)}) hanging the GPU"
                    + (", which then froze WindowServer" if windowserver else "") + ".")
+    elif verdict == "abnormal" and any(re.search(r"GFX|agx", c, re.I) for c in causes):
+        culprit = ("Most likely cause: the **GPU driver** itself crashed the kernel (a GFX panic), "
+                   "without WebKit reporting a WebGPU crash first.")
     elif verdict == "abnormal":
         culprit = "No GPU crashes recorded before it; cause unclear from the reports."
     else:
