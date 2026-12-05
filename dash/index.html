@@ -46,7 +46,7 @@
 <header><h1>mgr</h1><span class="when" id="when"></span></header>
 <main id="panels"></main>
 <script>
-const WIDE = new Set(["wibni", "services"]);
+const WIDE = new Set(["wibni", "services", "restart"]);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function inline(s) {

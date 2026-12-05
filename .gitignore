@@ -9,3 +9,5 @@ desk/chrome.json
 desk/.watch.lock
 desk/.watch.pid
 desk/.restoring
+restart/report.md
+restart/history.jsonl

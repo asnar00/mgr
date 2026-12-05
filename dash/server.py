@@ -227,6 +227,21 @@ def services():
             "note": "Apple's own jobs and per-app entries are hidden. Idle = last run exited cleanly (normal for scheduled jobs)."}
 
 
+@panel("restart")
+def restart():
+    report = MGR / "restart/report.md"
+    if not report.exists():
+        return {"title": "Last restart", "rows": [["Status", "no diagnosis yet"]]}
+    lines = report.read_text().splitlines()
+    head = lines[0] if lines else ""
+    log = MGR / "restart/onboot.log"
+    last = log.read_text().strip().splitlines()[-1] if log.exists() and log.read_text().strip() else ""
+    return {"title": "Last restart", "status": "warn" if head.startswith("abnormal") else "ok",
+            "markdown": "\n".join(lines[2:]), "rows": [["When", head.partition(": ")[2] or head],
+                                                       ["Boot agent", last]],
+            "note": "Written at login by `restart/diagnose.py`; the desk is restored and each local chat asked to restart its servers."}
+
+
 @panel("wibni")
 def wibni():
     f = MGR / "wibni.md"

@@ -44,6 +44,7 @@ import asyncio
 import fcntl
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -75,9 +76,16 @@ def load_state():
         return {}
 
 
+def real_url(url):
+    """A page worth saving or reloading: http(s) with a real host (not about:blank,
+    nor "https://about:blank", which an agent's `show about:blank` once produced)."""
+    m = re.match(r"https?://([^/:?#]+)", url or "")
+    return bool(m) and m.group(1) not in ("about", "blank")
+
+
 def remember(chat_name, pane, url):
     """Record the last page shown in a chat's pane, so reopening the chat restores it."""
-    if not chat_name or not url:
+    if not chat_name or not real_url(url):
         return
     state = load_state()
     state.setdefault(chat_name, {})[str(pane)] = url
@@ -289,11 +297,31 @@ CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
               " || claude --dangerously-skip-permissions; exec zsh -l")
 
 
+FIRST_PROMPTS = {}  # chat name -> prompt its claude starts with (set by `desk --boot`)
+
+BOOT_PROMPT = ("[desk, automatic] The Mac just restarted{why}, and desk reopened this chat. "
+               "If this project had servers or other background processes running before (dev servers, "
+               "watchers, test runners left going), start them again now, the same way as before. "
+               "Don't start anything that wasn't running. Then say in one line what you restarted, or that nothing needed it.")
+MGR_PROMPT = (" Also: mgr's diagnosis of why the Mac restarted is in ~/projects/mgr/restart/report.md. "
+              "Read it, look closer at anything that needs it (the reports it names), and tell Ash briefly what happened "
+              "and what, if anything, should change.")
+
+
+def claude_cmd(name):
+    prompt = FIRST_PROMPTS.get(name)
+    if not prompt:
+        return CLAUDE_CMD
+    q = shlex.quote(prompt)
+    return (f"claude install; claude --continue --dangerously-skip-permissions {q}"
+            f" || claude --dangerously-skip-permissions {q}; exec zsh -l")
+
+
 def chat_command(args):
     if args.cmd_override:  # testing: run something other than claude, locally
         inner = f"cd {shlex.quote(str(args.local_dir or Path.home()))} && {args.cmd_override}"
     elif args.local_dir:
-        inner = f"cd {shlex.quote(str(args.local_dir))} && {CLAUDE_CMD}"
+        inner = f"cd {shlex.quote(str(args.local_dir))} && {claude_cmd(args.name)}"
     else:  # mini: deskattach finds ~/projects/<name> or ~/<name> there
         return " ".join(shlex.quote(c) for c in [str(MINI), "--chat", args.name])
     return " ".join(shlex.quote(c) for c in ["/bin/zsh", "-lc", inner])
@@ -716,6 +744,8 @@ async def enter_tab(app, tab):
             return
         await chat.async_set_variable("user.deskpaused", "")
         for pane, url in zip(await browser_panes(tab), saved_urls(name)):
+            if not real_url(url):
+                continue
             try:
                 await pane.async_load_url(url)
             except Exception as e:
@@ -922,6 +952,18 @@ def main():
         set_pause(argv[1], argv[2] == "on")
         print(f"{argv[1]}: pause when hidden {argv[2]}; restart the watcher to apply: "
               "launchctl kickstart -k gui/$(id -u)/org.mgr.desk-watch")
+        return
+    if argv == ["--boot"]:
+        # at login after a restart (restart/onboot.sh): restore the desk, and start each
+        # local chat with a prompt to bring its servers back; mgr also explains the restart
+        report = HERE.parent / "restart/report.md"
+        first = report.read_text().splitlines()[0] if report.exists() else ""
+        why = " unexpectedly (a crash or forced restart)" if first.startswith("abnormal") else ""
+        for name in load_session()["chats"]:
+            if (Path.home() / "projects" / name).is_dir():
+                FIRST_PROMPTS[name] = BOOT_PROMPT.format(why=why) + (MGR_PROMPT if name == "mgr" else "")
+        start_watcher()
+        iterm2.run_until_complete(cmd_restore)
         return
     if argv[:1] == ["migrate"]:
         target = argv[1] if len(argv) > 1 else ""
