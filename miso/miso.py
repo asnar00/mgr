@@ -491,14 +491,56 @@ def gpu_resets_since_boot():
     return sorted(found)
 
 
+RECOVERIES = HERE / ".gpu-recoveries"  # {"boot", "count", "at" (when it last went up), "cleared" (count at the last clear)}
+
+
+def gpu_recoveries():
+    """The GPU driver's own count of GPU recoveries (hang resets) this boot, from
+    IOAccelerator PerformanceStatistics. It goes up on a recovery that leaves no
+    gpuEvent report: on 2026-12-06 there were 4 such recoveries (each a WebKit
+    3 s watchdog trip) before a fifth one ended in a kernel panic (GFX DATA ABORT)."""
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOAccelerator", "-w0"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return sum(int(n) for n in re.findall(r'"recoveryCount"=(\d+)', out))
+    except Exception:
+        return 0
+
+
+def recovery_state():
+    """Track the recovery count: (recoveries since boot or the last clear, state)."""
+    boot = boot_time()
+    try:
+        st = json.loads(RECOVERIES.read_text())
+    except Exception:
+        st = {}
+    if st.get("boot") != boot:
+        st = {"boot": boot, "count": 0, "at": 0, "cleared": 0}
+    n = gpu_recoveries()
+    if n > st["count"]:
+        st.update(count=n, at=time.time())
+        RECOVERIES.write_text(json.dumps(st))
+    elif not RECOVERIES.exists():
+        RECOVERIES.write_text(json.dumps(st))
+    return st["count"] - st["cleared"], st
+
+
 def gpu_taint():
-    """The current taint ({"since", "report"}) or None; refreshes the TAINT file."""
+    """The current taint ({"since", "report"}) or None; refreshes the TAINT file.
+    Tainted by a GPU progress-timeout reset report or a driver GPU recovery since
+    boot (or since the last `miso gpu clear`)."""
     resets = gpu_resets_since_boot()
-    if not resets:
+    recovered, st = recovery_state()
+    if not resets and recovered <= 0:
         TAINT.unlink(missing_ok=True)
         return None
-    t, path = resets[0]
-    info = {"since": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), "report": path, "count": len(resets)}
+    if resets:
+        t, path = resets[0]
+        info = {"since": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), "report": path, "count": len(resets)}
+    else:
+        info = {"since": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st["at"])),
+                "report": "GPU driver recovery (IOAccelerator recoveryCount)", "count": 0}
+    info["recoveries"] = recovered
     TAINT.write_text(json.dumps(info))
     return info
 
@@ -1619,7 +1661,13 @@ def main():
                 # invites the WindowServer freeze that needs a forced restart.
                 sys.exit(f"miso gpu clear: refused, the GPU reset {time.time() - recent[-1]:.0f} s ago "
                          f"({len(recent)} resets in the last 2 min). Wait until it has been quiet for 2 minutes.")
+            _n, st = recovery_state()
+            if st["at"] and time.time() - st["at"] < 120:
+                sys.exit(f"miso gpu clear: refused, the GPU driver recovered from a hang {time.time() - st['at']:.0f} s ago. "
+                         "Wait until it has been quiet for 2 minutes.")
             GPU_CLEARED.write_text(str(time.time()))
+            st["cleared"] = st["count"]
+            RECOVERIES.write_text(json.dumps(st))
             TAINT.unlink(missing_ok=True)
             print("miso gpu: cleared; GPU-heavy pages may load again (agents reload them with show)")
             return

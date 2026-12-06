@@ -18,4 +18,5 @@ restart/prompts.ready
 restart/.done-boot
 miso/gpu-tainted
 miso/.gpu-cleared
+miso/.gpu-recoveries
 miso/.full

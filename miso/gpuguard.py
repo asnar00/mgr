@@ -14,7 +14,8 @@ It acts in two cases:
    47 more minutes, until the power button was held. An orphan has no window,
    so it is killed once it has been seen orphaned on two checks in a row.
 
-2. A reset loop. RESETS GPU "progress timeout" resets within WINDOW seconds
+2. A reset loop. RESETS GPU "progress timeout" resets (gpuEvent reports, or
+   the driver's recoveryCount going up, whichever counts more) within WINDOW seconds
    (a loop resets about every 5 s). miso's tainted-GPU rule already holds every
    GPU-heavy page after the first reset; if the resets keep coming, that wasn't
    enough, so every WebKit GPU and WebContent process belonging to iTerm2 is
@@ -29,6 +30,7 @@ Logs to miso/gpuguard.log.
 
 import ctypes
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -84,6 +86,24 @@ def webkit_processes():
 
 
 _seen_resets = {}  # path -> (mtime, is a progress timeout)
+_recoveries = {"count": None, "times": []}  # the driver's recoveryCount, and when we saw it go up
+
+
+def driver_recoveries(now):
+    """Times the GPU driver's own recoveryCount went up (it also counts recoveries
+    that leave no gpuEvent report, as on 2026-12-06)."""
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOAccelerator", "-w0"],
+                             capture_output=True, text=True, timeout=10).stdout
+        n = sum(int(x) for x in re.findall(r'"recoveryCount"=(\d+)', out))
+    except Exception:
+        return [t for t in _recoveries["times"] if now - t <= WINDOW]
+    if _recoveries["count"] is not None and n > _recoveries["count"]:
+        _recoveries["times"] += [now] * (n - _recoveries["count"])
+        log(f"GPU driver recovery: recoveryCount {_recoveries['count']} -> {n}")
+    _recoveries["count"] = n
+    _recoveries["times"] = [t for t in _recoveries["times"] if now - t <= WINDOW]
+    return list(_recoveries["times"])
 
 
 def recent_resets(now):
@@ -135,7 +155,9 @@ def check(state, dry=False):
         kill(due, "its app has died", dry)
     state["orphans"] = {p[0] for p in orphans} - {p[0] for p in due}
     # reset loop
-    resets = recent_resets(now)
+    # gpuEvent reports and driver recoveries are often the same event: take whichever counts more
+    reports, recoveries = recent_resets(now), driver_recoveries(now)
+    resets = reports if len(reports) >= len(recoveries) else recoveries
     if dry:
         print(f"{len(resets)} GPU reset(s) in the last {WINDOW} s (acts at {RESETS})")
     if len(resets) >= RESETS and now - state["acted"] > COOLDOWN:
