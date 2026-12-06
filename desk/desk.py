@@ -27,6 +27,11 @@
       how long it has been loaded, whether the page answers (no answer in 5 s:
       crashed or hung), and the last load desk made. Every load is also logged
       to desk/nav.log.
+  desk gpu [clear]
+      After a GPU "progress timeout" reset this boot, desk holds every GPU-heavy
+      page and refuses to load one until the next boot: a fresh WebGPU page soon
+      after such a reset froze the Mac. `desk gpu` shows the state; `clear`
+      lifts it (at your own risk).
   desk pause <chat> on|off
       Every chat's pages are blanked while its tab isn't showing, and
       reloaded when you come back (two WebGPU pages running at once can hang
@@ -376,16 +381,16 @@ async def wait_for_dashboard(seconds=60):
     return False
 
 
-async def hold_chat(app, tab, chat, name):
+async def hold_chat(app, tab, chat, name, why=""):
     """Show the held-page marker in a GPU-heavy chat's panes until its agent runs `show`."""
-    if await var(chat, "user.deskheld"):
+    if await var(chat, "user.deskheld") and not why:
         return
     await chat.async_set_variable("user.deskheld", "1")
     await wait_for_dashboard()
     for i, (pane, url) in enumerate(zip(await browser_panes(tab), saved_urls(name) + [None] * 9), 1):
-        await navigate(pane, held_page(url), name)
-        log_nav(name, i, held_page(url), "boot-hold")
-    log(f"{name}: pages held after restart")
+        await navigate(pane, held_page(url, why), name)
+        log_nav(name, i, held_page(url, why), "gpu-taint-hold" if why else "boot-hold")
+    log(f"{name}: pages held" + (f" ({why})" if why else " after restart"))
 
 
 _js_ok = {"at": 0, "hosts": set()}
@@ -422,10 +427,52 @@ async def js_ok(pane):
     return bool(host) and host in js_allowed_hosts()
 
 
-def held_page(url):
+def held_page(url, why=""):
     """The marker page shown instead of a held page; the real address stays saved."""
     from urllib.parse import quote
-    return f"{BLANK}?held={quote(url or '', safe='')}"
+    return f"{BLANK}?held={quote(url or '', safe='')}" + (f"&why={quote(why, safe='')}" if why else "")
+
+
+# ---------- tainted GPU ----------
+# After a GPU "progress timeout" reset the Mac may survive, but a fresh WebGPU
+# page minutes later froze WindowServer (2026-12-06 04:38 -> 04:41). So once a
+# reset has happened this boot, desk holds every GPU-heavy page and refuses to
+# load one until the next boot, or `desk gpu clear`.
+
+TAINT = HERE / "gpu-tainted"         # {"since": ..., "report": ...} while tainted
+GPU_CLEARED = HERE / ".gpu-cleared"  # epoch of the last `desk gpu clear`
+REPORT_DIRS = [Path("/Library/Logs/DiagnosticReports"), Path("/Library/Logs/DiagnosticReports/Retired")]
+
+
+def gpu_resets_since_boot():
+    """(time, path) of GPU progress-timeout resets since boot (and since the last clear)."""
+    since = boot_time()
+    try:
+        since = max(since, float(GPU_CLEARED.read_text()))
+    except Exception:
+        pass
+    found = []
+    for d in REPORT_DIRS:
+        for f in d.glob("gpuEvent-*.ips"):
+            try:
+                t = f.stat().st_mtime
+                if t >= since and "progress timeout" in f.read_text(errors="replace")[:20000]:
+                    found.append((t, str(f)))
+            except Exception:
+                continue
+    return sorted(found)
+
+
+def gpu_taint():
+    """The current taint ({"since", "report"}) or None; refreshes the TAINT file."""
+    resets = gpu_resets_since_boot()
+    if not resets:
+        TAINT.unlink(missing_ok=True)
+        return None
+    t, path = resets[0]
+    info = {"since": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), "report": path, "count": len(resets)}
+    TAINT.write_text(json.dumps(info))
+    return info
 
 BOOT_PROMPT = ("[desk, automatic] The Mac just restarted{why}, and desk reopened this chat. "
                "If this project had servers or other background processes running before (dev servers, "
@@ -789,6 +836,14 @@ async def handle_show(app, session_id, value):
         await size_chat(session, tab, sum(s.grid_size.width for s in tab.sessions))
     if url in ("about:blank", "https://about:blank", "http://about:blank", "blank", "https://blank"):
         url = BLANK + "?blank=1"  # iTerm2 refuses about:blank; this page runs nothing
+    taint = gpu_taint() if pauses(name) and not url.startswith(BLANK) else None
+    if taint:
+        why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or desk gpu clear)"
+        log(f"{name}: pane {pane} <- {url} REFUSED ({why})")
+        log_nav(name, pane, url, "show-refused-gpu-tainted")
+        remember(name, pane, url)
+        await hold_chat(app, tab, session, name, why)
+        return
     if pauses(name) and not is_showing(app, tab) and not url.startswith(BLANK):
         # a GPU-heavy chat's tab is hidden: loading now would run two WebGPU pages at once
         remember(name, pane, url)
@@ -1164,6 +1219,27 @@ async def cmd_watch(connection):
     asyncio.create_task(watch_new_sessions())
     asyncio.create_task(track_layout())
     asyncio.create_task(track_geometry())
+
+    async def track_gpu():
+        """On a GPU reset this boot, hold every GPU-heavy page (see gpu_taint)."""
+        tainted = None
+        while True:
+            taint = await asyncio.to_thread(gpu_taint)
+            if taint and not tainted:
+                why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or desk gpu clear)"
+                log(f"GPU TAINTED: {why} ({taint['report']})")
+                for w in app.terminal_windows:
+                    for t in w.tabs:
+                        chat = await desk_chat_session(t)
+                        name = await var(chat, "user.deskchat") if chat else None
+                        if chat and pauses(name):
+                            await hold_chat(app, t, chat, name, why)
+            elif tainted and not taint:
+                log("GPU taint cleared")
+            tainted = taint
+            await asyncio.sleep(3)
+
+    asyncio.create_task(track_gpu())
     save_session(*await desk_layout(app))
     await iterm2.EachSessionOnceMonitor.async_foreach_session_create_task(app, per_session)
     await asyncio.Future()  # run until iTerm2 goes away
@@ -1213,6 +1289,15 @@ def main():
         return
     if argv[:1] == ["status"] and len(argv) <= 2:
         iterm2.run_until_complete(lambda c: cmd_status(c, argv[1] if len(argv) > 1 else None))
+        return
+    if argv[:1] == ["gpu"]:
+        if argv[1:] == ["clear"]:
+            GPU_CLEARED.write_text(str(time.time()))
+            TAINT.unlink(missing_ok=True)
+            print("desk gpu: cleared; GPU-heavy pages may load again (agents reload them with show)")
+            return
+        taint = gpu_taint()
+        print(json.dumps({"tainted": bool(taint), **(taint or {})}, indent=2))
         return
     if argv[:1] == ["pause"]:
         if len(argv) != 3 or argv[2] not in ("on", "off"):

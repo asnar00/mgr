@@ -286,8 +286,10 @@ class Handler(BaseHTTPRequestHandler):
             # and, with ?held=URL, into GPU-heavy panes it didn't reload after a restart
             from html import escape
             from urllib.parse import parse_qs, urlparse
-            held = parse_qs(urlparse(self.path).query).get("held", [""])[0]
-            msg = (f"held after a restart, not reloaded:<br><code>{escape(held)}</code><br>"
+            q = parse_qs(urlparse(self.path).query)
+            held, why = q.get("held", [""])[0], q.get("why", [""])[0]
+            msg = (f"<b>{escape(why)}</b><br>held, not loaded:<br><code>{escape(held)}</code>" if why else
+                   f"held after a restart, not reloaded:<br><code>{escape(held)}</code><br>"
                    "the chat's agent loads it with <code>show</code> once it's safe"
                    if held else "" if "blank=1" in self.path else "paused while this tab is hidden")
             body = ("<!DOCTYPE html><html><head><meta charset='utf-8'><title>paused</title><style>"
