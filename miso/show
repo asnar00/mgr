@@ -1,6 +1,9 @@
 #!/bin/sh
 # show <url> [pane] — load <url> in this chat's browser pane (iTerm2 "miso").
 # show blank [pane] — an empty page (stops whatever the pane was running).
+# show --runner <url> | blank — load it in the chat's runner window instead: a
+#   separate window behind miso, where WebKit keeps drawing while the tab is
+#   hidden (for GPU test runs; see `miso runner`).
 # What a pane holds now: `miso status <chat>` (on the Mac).
 #
 # Works from any process inside an iTerm2 session, including an agent's Bash
@@ -9,8 +12,8 @@
 # The miso watcher (miso.py watch) sees the variable change and loads the URL
 # into browser pane number [pane] (default 1) in the same tab, creating it if
 # needed.
-url="$1"; pane="${2:-1}"
-if [ -z "$url" ]; then echo "usage: show <url> [pane-number]" >&2; exit 2; fi
+if [ "$1" = "--runner" ]; then url="$2"; pane=runner; else url="$1"; pane="${2:-1}"; fi
+if [ -z "$url" ]; then echo "usage: show <url> [pane-number] | show --runner <url>" >&2; exit 2; fi
 case "$url" in blank|about:blank) url="about:blank" ;; *://*) ;; *) url="https://$url" ;; esac  # blank: a page that runs nothing
 
 pid=$$; tty=""
@@ -24,4 +27,4 @@ if [ -z "$tty" ] || [ ! -w "$tty" ]; then echo "show: no terminal found" >&2; ex
 # A nonce makes every call a change, so showing the same URL twice reloads it.
 payload=$(printf '%s|%s%s|%s' "$pane" "$(date +%s)" "$$" "$url" | base64 | tr -d '\n')
 printf '\033]1337;SetUserVar=deskshow=%s\007' "$payload" > "$tty"
-echo "show: sent $url to browser pane $pane"
+if [ "$pane" = runner ]; then echo "show: sent $url to the runner window"; else echo "show: sent $url to browser pane $pane"; fi

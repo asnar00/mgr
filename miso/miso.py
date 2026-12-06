@@ -45,6 +45,15 @@
       while another GPU-heavy chat is in view waits until you leave that tab.
       Every chat counts as GPU-heavy unless exempted: `off` exempts one, `on`
       removes the exemption. (`miso pause` is the old name.)
+  miso runner <chat> [off]
+      A chat's runner window: a separate iTerm2 window with one browser
+      session, kept behind the miso window, sized to the screen. WebKit stops
+      drawing a page in a hidden tab, but not one in a covered window, so a
+      chat can keep GPU test runs going while Ash is on other tabs. The agent
+      uses it with `show --runner <url>` (and `show --runner blank`); it is the
+      chat's GPU-heavy page like any other (one at a time, taint, holds), so
+      loading it pauses the chat's own panes and vice versa. `miso runner <chat>`
+      shows its state; `off` closes the window.
   miso migrate webkit|chrome
       Switch every open miso chat to iTerm2 browser panes or Chrome windows.
   miso watch
@@ -242,7 +251,7 @@ NAVLOG = HERE / "nav.log"  # one JSON line per page a miso pane is told to load
 def log_nav(chat, pane, url, via):
     with NAVLOG.open("a") as f:
         f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "chat": chat,
-                            "pane": int(pane), "url": url, "via": via}) + "\n")
+                            "pane": pane if pane == "runner" else int(pane), "url": url, "via": via}) + "\n")
 
 
 # ---------- layout helpers ----------
@@ -404,6 +413,11 @@ async def hold_chat(app, tab, chat, name, why=""):
     for i, (pane, url) in enumerate(zip(await browser_panes(tab), saved_urls(name) + [None] * 9), 1):
         await navigate(pane, held_page(url, why), name)
         log_nav(name, i, held_page(url, why), "gpu-taint-hold" if why else "boot-hold")
+    runner = await runner_of(await iterm2.async_get_app(chat.connection), name)
+    if runner:
+        RUNNER_WAIT.pop(name, None)
+        await navigate(runner, held_page("", why or "held after a restart"), name)
+        log_nav(name, "runner", held_page("", why), "gpu-taint-hold" if why else "boot-hold")
     log(f"{name}: pages held" + (f" ({why})" if why else " after restart"))
 
 
@@ -712,20 +726,9 @@ async def cmd_status(connection, name):
            "paused": bool(await var(chat, "user.deskpaused")), "held": bool(await var(chat, "user.deskheld")), "waiting": bool(await var(chat, "user.deskwaiting")),
            "panes": []}
     for i, pane in enumerate(await browser_panes(tab), 1):
-        info = {"pane": i, "title": await var(pane, "name"), "host": await var(pane, "hostname"),
-                "last_load": last.get(i)}
-        if not await js_ok(pane):
-            info.update(responding=None, note="not checked: iTerm2 would ask permission to run scripts on this site")
-            out["panes"].append(info)
-            continue
-        try:
-            r = await pane.async_eval_javascript(
-                "return JSON.stringify({url: location.href, readyState: document.readyState, "
-                "loadedFor: Math.round(performance.now() / 1000)})", timeout=5)
-            info.update(json.loads(r), responding=True)
-        except Exception as e:
-            info.update(responding=False, error=str(e)[:120])
-        out["panes"].append(info)
+        out["panes"].append(await pane_info(pane, i, last))
+    runner = await runner_of(app, name)
+    out["runner"] = await pane_info(runner, "runner", last) if runner else None
     print(json.dumps(out, indent=2))
 
 
@@ -898,7 +901,7 @@ async def handle_show(app, session_id, value):
     try:
         # iTerm2 base64-decodes SetUserVar values itself.
         pane, _nonce, url = value.split("|", 2)
-        pane = max(1, int(pane))
+        pane = "runner" if pane == "runner" else max(1, int(pane))
     except Exception as e:
         log(f"bad deskshow value from {session_id}: {e}")
         return
@@ -907,6 +910,10 @@ async def handle_show(app, session_id, value):
         return
     _window, tab = app.get_window_and_tab_for_session(session)
     name = await session.async_get_variable("user.deskchat")
+    if pane == "runner":
+        if name:
+            await runner_show(app, tab, session, name, url)
+        return
     if name and await browser_of(session) == "chrome":
         log(f"{name}: chrome tab {pane} <- {url}")
         remember(name, pane, url)
@@ -948,6 +955,12 @@ async def handle_show(app, session_id, value):
         return
     if gpu_heavy(name) and not url.startswith(BLANK):
         await one_gpu_page(app, keep=tab)
+        RUNNER_WAIT.pop(name, None)
+        runner = await runner_of(app, name)
+        if runner and await var(runner, "name") != "paused":
+            log(f"{name}: runner blanked (a page loads in the tab instead)")
+            log_nav(name, "runner", BLANK, "runner-yields-to-tab")
+            await blank_pane(runner, name, gpu_page(f"{name}'s tab"))
         if await var(session, "user.deskpaused") or await var(session, "user.deskwaiting"):
             # its other panes were paused: bring them back along with this one
             await session.async_set_variable("user.deskpaused", "")
@@ -1147,6 +1160,10 @@ async def bump(app, tab, by):
             await capture_url(app, pane)  # save first, then blank
         for pane in panes:
             await blank_pane(pane, name, gpu_page(by))
+        runner = await runner_of(app, name)
+        if runner:
+            await blank_pane(runner, name, gpu_page(by))
+            log_nav(name, "runner", gpu_page(by), "bumped")
         await chat.async_set_variable("user.deskpaused", "1")
         log(f"{name}: paused ({by} has the GPU)")
 
@@ -1183,6 +1200,15 @@ async def take_gpu(app, tab):
             return
         await chat.async_set_variable("user.deskpaused", "")
         await chat.async_set_variable("user.deskwaiting", "")
+        pending = RUNNER_WAIT.pop(name, None)
+        if pending:
+            for pane in await browser_panes(tab):
+                await blank_pane(pane, name, gpu_page(f"{name}'s runner window"))
+            runner = await ensure_runner(app, name)
+            log_nav(name, "runner", pending, "resume")
+            asyncio.create_task(navigate(runner, pending, name))
+            log(f"{name}: runner resumed (has the GPU)")
+            return
         for pane, url in zip(await browser_panes(tab), saved_urls(name)):
             if real_url(url):
                 log_nav(name, await var(pane, "user.deskpane"), url, "resume")
@@ -1213,6 +1239,134 @@ async def gpu_in_view(app, other_than):
             if await live_gpu(chat, name):
                 return name
     return None
+
+
+# ---------- runner windows ----------
+# WebKit stops requestAnimationFrame in a browser pane whose tab is hidden
+# (measured 2026-12-06: 0 fps, visibilityState "hidden"), but not in a separate
+# window that is covered by others (60 fps, "visible", for as long as measured).
+# So a chat can run GPU tests in its own window behind the miso window.
+
+RUNNER_WAIT = {}  # chat name -> url a `show --runner` is waiting to load (another GPU-heavy chat in view)
+
+
+async def runner_of(app, name):
+    for w in app.terminal_windows:
+        for t in w.tabs:
+            for s in t.sessions:
+                if await var(s, "user.deskrunner") == name:
+                    return s
+    return None
+
+
+def screen_frame():
+    """The main screen's visible frame (x, y, w, h), Cocoa coordinates."""
+    js = ('ObjC.import("AppKit"); var v = $.NSScreen.mainScreen.visibleFrame; '
+          'JSON.stringify([v.origin.x, v.origin.y, v.size.width, v.size.height])')
+    try:
+        return json.loads(subprocess.run(["osascript", "-l", "JavaScript", "-e", js],
+                                         capture_output=True, text=True, timeout=10).stdout)
+    except Exception:
+        return [0, 90, 1736, 998]
+
+
+async def ensure_runner(app, name):
+    """The chat's runner window's browser session, created behind the miso window if needed."""
+    runner = await runner_of(app, name)
+    if runner:
+        return runner
+    front = app.current_terminal_window
+    window = await iterm2.Window.async_create(app.connection, profile=BROWSER_PROFILE)
+    runner = window.current_tab.current_session
+    await runner.async_set_variable("user.deskrunner", name)
+    x, y, w, h = await asyncio.to_thread(screen_frame)
+    await window.async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(w, h)))
+    await window.async_set_title(f"{name} runner")
+    if front:
+        await front.async_activate()  # back behind the window Ash was using
+    log(f"{name}: runner window opened")
+    return runner
+
+
+async def close_runner(app, name):
+    runner = await runner_of(app, name)
+    if runner:
+        RUNNER_WAIT.pop(name, None)
+        await runner.async_close(force=True)
+        log(f"{name}: runner window closed")
+    return bool(runner)
+
+
+async def runner_show(app, tab, chat, name, url):
+    """`show --runner <url>`: load url in the chat's runner window, under the GPU rules."""
+    if url in ("about:blank", "https://about:blank", "http://about:blank", "blank", "https://blank"):
+        RUNNER_WAIT.pop(name, None)
+        runner = await runner_of(app, name)
+        log(f"{name}: runner <- blank")
+        log_nav(name, "runner", BLANK + "?blank=1", "show-runner")
+        if runner:
+            await navigate(runner, BLANK + "?blank=1", name)
+        return
+    if gpu_heavy(name):
+        taint = gpu_taint()
+        if taint:
+            why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or miso gpu clear)"
+            log(f"{name}: runner <- {url} REFUSED ({why})")
+            log_nav(name, "runner", url, "show-refused-gpu-tainted")
+            await hold_chat(app, tab, chat, name, why)
+            return
+        viewing = await gpu_in_view(app, tab)
+        if viewing:
+            RUNNER_WAIT[name] = url
+            log(f"{name}: runner <- {url} waiting ({viewing} is in view)")
+            log_nav(name, "runner", url, "show-runner-waiting")
+            live = await live_gpu(chat, name)
+            runner = await runner_of(app, name)
+            for p in ([runner] if runner else []) + ((await browser_panes(tab)) if live else []):
+                await blank_pane(p, name, gpu_page(viewing, url))
+            await chat.async_set_variable("user.deskpaused", "1")
+            await chat.async_set_variable("user.deskwaiting", "1")
+            return
+        await one_gpu_page(app, keep=tab)
+    RUNNER_WAIT.pop(name, None)
+    for flag in ("user.deskpaused", "user.deskwaiting", "user.deskheld"):
+        if await var(chat, flag):
+            await chat.async_set_variable(flag, "")
+    if gpu_heavy(name):
+        for pane in await browser_panes(tab):  # one GPU page per chat too: the tab's panes step aside
+            if await var(pane, "name") != "paused":
+                await capture_url(app, pane)
+                await blank_pane(pane, name, gpu_page(f"{name}'s runner window"))
+    runner = await ensure_runner(app, name)
+    log(f"{name}: runner <- {url}")
+    log_nav(name, "runner", url, "show-runner")
+    await navigate(runner, url, name)
+
+
+async def pane_info(pane, label, last):
+    info = {"pane": label, "title": await var(pane, "name"), "host": await var(pane, "hostname"),
+            "last_load": last.get(label)}
+    if not await js_ok(pane):
+        info.update(responding=None, note="not checked: iTerm2 would ask permission to run scripts on this site")
+        return info
+    try:
+        r = await pane.async_eval_javascript(
+            "return JSON.stringify({url: location.href, readyState: document.readyState, "
+            "loadedFor: Math.round(performance.now() / 1000), visibility: document.visibilityState})", timeout=5)
+        info.update(json.loads(r), responding=True)
+    except Exception as e:
+        info.update(responding=False, error=str(e)[:120])
+    return info
+
+
+async def cmd_runner(connection, name, off):
+    app = await iterm2.async_get_app(connection)
+    if off:
+        print(f"{name}: runner window " + ("closed" if await close_runner(app, name) else "wasn't open"))
+        return
+    runner = await runner_of(app, name)
+    print(json.dumps({"chat": name, "open": bool(runner),
+                      **({"runner": await pane_info(runner, "runner", {})} if runner else {})}, indent=2))
 
 
 async def adopt_link_tab(app, session_id, last_desk_tab):
@@ -1355,6 +1509,13 @@ async def cmd_watch(connection):
             name = await var(chat, "user.deskchat") if chat else None
             if chat and gpu_heavy(name) and holding:
                 asyncio.create_task(hold_chat(app, t, chat, name))
+            # a runner window iTerm2 restored would reload its GPU page: close it
+            # (by its marker, or by its title in case the marker wasn't restored)
+            title = (await w.async_get_variable("titleOverride")) or ""
+            for s in t.sessions:
+                if holding and (await var(s, "user.deskrunner") or (title.endswith(" runner") and not chat)):
+                    log(f"closing the runner window iTerm2 restored ({title})")
+                    asyncio.create_task(s.async_close(force=True))
         if w.current_tab and await desk_chat_session(w.current_tab):
             previous_tab["id"] = w.current_tab.tab_id
 
@@ -1464,6 +1625,11 @@ def main():
             return
         taint = gpu_taint()
         print(json.dumps({"tainted": bool(taint), **(taint or {})}, indent=2))
+        return
+    if argv[:1] == ["runner"]:
+        if len(argv) not in (2, 3) or argv[2:] not in ([], ["off"]):
+            sys.exit("usage: miso runner <chat> [off]")
+        iterm2.run_until_complete(lambda c: cmd_runner(c, argv[1], argv[2:] == ["off"]))
         return
     if argv[:1] in (["heavy"], ["pause"]):
         if len(argv) != 3 or argv[2] not in ("on", "off"):
