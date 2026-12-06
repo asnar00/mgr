@@ -75,7 +75,7 @@ import chrome
 
 HERE = Path(__file__).resolve().parent
 BROWSER_PROFILE = "Desk Browser"  # the iTerm2 profile's name, from before the rename
-WINDOW_TITLE = "miso \u1566(\u30c4)\u1564"  # miso, then the nøøb logo ᕦ(ツ)ᕤ
+WINDOW_TITLE = "miso"
 CHAT_FRACTION = 0.25
 PIDFILE = HERE / ".watch.pid"
 LOGFILE = HERE / "watch.log"
