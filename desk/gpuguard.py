@@ -1,0 +1,165 @@
+#!/usr/bin/python3
+"""gpuguard: kill WebKit processes that are keeping a hung GPU busy.
+
+Runs as launchd agent org.mgr.gpuguard and checks every 2 s. Standard library
+only, and it never talks to iTerm2, because the time it's needed is when iTerm2
+or WindowServer has died or hung.
+
+It acts in two cases:
+
+1. Orphans. A WebKit GPU or WebContent process whose responsible app (iTerm2,
+   Safari, Playwright...) is no longer running. On 2026-12-06, WindowServer
+   crashed during a GPU reset loop and took iTerm2 with it, but ftr's page kept
+   rendering WebGPU (53 lights at 60 fps) in its orphaned WebContent process for
+   47 more minutes, until the power button was held. An orphan has no window,
+   so it is killed once it has been seen orphaned on two checks in a row.
+
+2. A reset loop. RESETS GPU "progress timeout" resets within WINDOW seconds
+   (a loop resets about every 5 s). desk's tainted-GPU rule already holds every
+   GPU-heavy page after the first reset; if the resets keep coming, that wasn't
+   enough, so every WebKit GPU and WebContent process belonging to iTerm2 is
+   killed. iTerm2's pages then show as crashed until reloaded (`desk` or `show`),
+   which beats a frozen Mac. Then nothing happens for COOLDOWN seconds.
+
+  gpuguard.py            # run (what launchd does)
+  gpuguard.py --check    # show what it would do now, and do nothing
+
+Logs to desk/gpuguard.log.
+"""
+
+import ctypes
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOG = HERE / "gpuguard.log"
+REPORT_DIRS = [Path("/Library/Logs/DiagnosticReports"), Path("/Library/Logs/DiagnosticReports/Retired")]
+TARGETS = ("com.apple.WebKit.GPU", "com.apple.WebKit.WebContent")
+POLL = 2
+RESETS, WINDOW, COOLDOWN = 3, 60, 30
+
+_libc = ctypes.CDLL(None)
+_responsible = _libc.responsibility_get_pid_responsible_for_pid  # private but long-standing libsystem call
+_responsible.restype, _responsible.argtypes = ctypes.c_int, [ctypes.c_int]
+
+
+def log(*a):
+    with LOG.open("a") as f:
+        print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, file=f, flush=True)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def command(pid):
+    return subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+
+def webkit_processes():
+    """[(pid, kind, responsible pid, responsible command or None if it has died)]"""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+    found = []
+    for line in out.splitlines():
+        pid, _, comm = line.strip().partition(" ")
+        kind = os.path.basename(comm.strip())
+        if kind not in TARGETS:
+            continue
+        pid = int(pid)
+        r = _responsible(pid)
+        if r <= 1 or r == pid:
+            continue  # unknown owner: leave it alone
+        found.append((pid, kind.rsplit(".", 1)[1], r, command(r) if alive(r) else None))
+    return found
+
+
+_seen_resets = {}  # path -> (mtime, is a progress timeout)
+
+
+def recent_resets(now):
+    """Times of GPU progress-timeout resets in the last WINDOW seconds."""
+    times = []
+    for d in REPORT_DIRS:
+        for f in d.glob("gpuEvent-*.ips"):
+            try:
+                t = f.stat().st_mtime
+            except OSError:
+                continue
+            if now - t > WINDOW:
+                continue
+            if str(f) not in _seen_resets:
+                try:
+                    _seen_resets[str(f)] = (t, "progress timeout" in f.read_text(errors="replace")[:20000])
+                except OSError:
+                    continue
+            if _seen_resets[str(f)][1]:
+                times.append(t)
+    return sorted(times)
+
+
+def kill(procs, why, dry):
+    for pid, kind, r, owner in procs:
+        what = f"{kind} {pid} (owner {owner or f'{r}, gone'})"
+        if dry:
+            print(f"would kill {what}: {why}")
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+            log(f"killed {what}: {why}")
+        except ProcessLookupError:
+            pass
+        except Exception as e:
+            log(f"could not kill {what}: {e}")
+
+
+def check(state, dry=False):
+    now = time.time()
+    procs = webkit_processes()
+    orphans = [p for p in procs if p[3] is None]
+    if dry:
+        for pid, kind, r, owner in procs:
+            print(f"{kind} {pid}: owner {owner or f'{r} (gone)'}")
+    # orphans: kill those also orphaned on the previous check
+    due = [p for p in orphans if p[0] in state["orphans"]]
+    if due:
+        kill(due, "its app has died", dry)
+    state["orphans"] = {p[0] for p in orphans} - {p[0] for p in due}
+    # reset loop
+    resets = recent_resets(now)
+    if dry:
+        print(f"{len(resets)} GPU reset(s) in the last {WINDOW} s (acts at {RESETS})")
+    if len(resets) >= RESETS and now - state["acted"] > COOLDOWN:
+        iterm = [p for p in procs if p[3] and "iTerm" in p[3]]
+        why = f"{len(resets)} GPU resets in {now - resets[0]:.0f} s"
+        if not dry:
+            log(f"RESET LOOP: {why}; killing iTerm2's {len(iterm)} WebKit processes")
+            state["acted"] = now
+        kill(iterm, why, dry)
+
+
+def main():
+    state = {"orphans": set(), "acted": 0.0}
+    if "--check" in sys.argv:
+        check(state, dry=True)
+        return
+    log("gpuguard running")
+    while True:
+        try:
+            check(state)
+        except Exception as e:
+            log(f"error: {e!r}")
+        time.sleep(POLL)
+
+
+if __name__ == "__main__":
+    main()

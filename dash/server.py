@@ -97,10 +97,16 @@ def mac():
         rows.append(["Battery", f"{bm.group(1)}%, {bm.group(2)}"])
     awake = "state = running" in sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.awake"])
     rows.append(["Sleep", "prevented (org.mgr.awake; screen may still sleep)" if awake else "allowed: org.mgr.awake not running"])
+    guard = "state = running" in sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.gpuguard"])
+    try:
+        last = (Path.home() / "projects/mgr/desk/gpuguard.log").read_text().splitlines()[-1]
+    except Exception:
+        last = ""
+    rows.append(["GPU guard", (f"running; last: {last}" if guard else "NOT running (org.mgr.gpuguard)")])
     procs = sh("ps -Aceo pcpu,pmem,comm -r").splitlines()[1:7]
     table = {"cols": ["CPU %", "Mem %", "Process"],
              "rows": [p.split(None, 2) for p in procs]}
-    status = "bad" if disk_pct > 95 else "warn" if disk_pct > 85 or not awake else "ok"
+    status = "bad" if disk_pct > 95 else "warn" if disk_pct > 85 or not awake or not guard else "ok"
     return {"title": f"This Mac · {os.uname().nodename.split('.')[0]}",
             "rows": rows, "table": table, "status": status}
 
