@@ -789,6 +789,18 @@ async def handle_show(app, session_id, value):
         await size_chat(session, tab, sum(s.grid_size.width for s in tab.sessions))
     if url in ("about:blank", "https://about:blank", "http://about:blank", "blank", "https://blank"):
         url = BLANK + "?blank=1"  # iTerm2 refuses about:blank; this page runs nothing
+    if pauses(name) and not is_showing(app, tab) and not url.startswith(BLANK):
+        # a GPU-heavy chat's tab is hidden: loading now would run two WebGPU pages at once
+        remember(name, pane, url)
+        log(f"{name}: pane {pane} <- {url} deferred (tab hidden; loads when shown)")
+        log_nav(name, pane, url, "show-deferred")
+        if not await var(session, "user.deskpaused"):
+            await session.async_set_variable("user.deskpaused", "1")
+        if await var(session, "user.deskheld"):
+            await session.async_set_variable("user.deskheld", "")
+        return
+    if pauses(name) and not url.startswith(BLANK):
+        await one_gpu_page(app, keep=tab)
     log(f"{session_id}: pane {pane} <- {url}")
     log_nav(name, pane, url, "show")
     if await var(session, "user.deskheld"):
@@ -951,6 +963,29 @@ async def leave_tab(app, tab):
         log(f"{name}: paused (tab hidden)")
 
 
+RESUME_DEBOUNCE = 2   # seconds a tab must stay shown before its paused pages reload
+TEARDOWN_WAIT = 3     # seconds to let a blanked WebGPU page release the GPU before another loads
+
+
+async def one_gpu_page(app, keep):
+    """At most one GPU-heavy page alive across the desk: blank every other
+    pausing chat's live pages (and give the GPU time to let go) before one loads.
+    Two WebGPU pages at once hung the GPU on Dec 4 and again at 04:38 on Dec 6."""
+    blanked = False
+    for w in app.terminal_windows:
+        for t in w.tabs:
+            if t.tab_id == keep.tab_id:
+                continue
+            chat = await desk_chat_session(t)
+            name = await var(chat, "user.deskchat") if chat else None
+            if not chat or not pauses(name) or await var(chat, "user.deskpaused") or await var(chat, "user.deskheld"):
+                continue
+            await leave_tab(app, t)
+            blanked = True
+    if blanked:
+        await asyncio.sleep(TEARDOWN_WAIT)
+
+
 async def enter_tab(app, tab):
     """Reload the pages of a paused chat when its tab is shown again."""
     chat = await desk_chat_session(tab)
@@ -959,8 +994,14 @@ async def enter_tab(app, tab):
     name = await var(chat, "user.deskchat")
     if await var(chat, "user.deskheld"):
         return  # held after a restart until the agent runs `show`
+    if not await var(chat, "user.deskpaused"):
+        return
+    await asyncio.sleep(RESUME_DEBOUNCE)  # a quick flick through tabs loads nothing
+    if not is_showing(app, tab):
+        return
+    await one_gpu_page(app, keep=tab)
     async with tab_lock(name):
-        if not await var(chat, "user.deskpaused"):
+        if not await var(chat, "user.deskpaused") or not is_showing(app, tab):
             return
         await chat.async_set_variable("user.deskpaused", "")
         for pane, url in zip(await browser_panes(tab), saved_urls(name)):
