@@ -293,8 +293,12 @@ class Handler(BaseHTTPRequestHandler):
             from html import escape
             from urllib.parse import parse_qs, urlparse
             q = parse_qs(urlparse(self.path).query)
-            held, why = q.get("held", [""])[0], q.get("why", [""])[0]
-            msg = (f"<b>{escape(why)}</b><br>held, not loaded:<br><code>{escape(held)}</code>" if why else
+            held, why, gpu = q.get("held", [""])[0], q.get("why", [""])[0], q.get("gpu", [""])[0]
+            wait = q.get("wait", [""])[0]
+            msg = (f"waiting for the GPU: <b>{escape(gpu)}</b> is in view<br>"
+                   f"(one WebGPU page at a time); this loads when you leave it:<br><code>{escape(wait)}</code>" if gpu and wait else
+                   f"paused: <b>{escape(gpu)}</b> has the GPU (one WebGPU page at a time)<br>"
+                   "switch to this tab, or <code>show</code> a page, to take it back" if gpu else f"<b>{escape(why)}</b><br>held, not loaded:<br><code>{escape(held)}</code>" if why else
                    f"held after a restart, not reloaded:<br><code>{escape(held)}</code><br>"
                    "the chat's agent loads it with <code>show</code> once it's safe"
                    if held else "blank (<code>show &lt;url&gt;</code> loads a page here)" if "blank=1" in self.path

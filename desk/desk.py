@@ -36,11 +36,15 @@
       page and refuses to load one until the next boot: a fresh WebGPU page soon
       after such a reset froze the Mac. `desk gpu` shows the state; `clear`
       lifts it (at your own risk).
-  desk pause <chat> on|off
-      Every chat's pages are blanked while its tab isn't showing, and
-      reloaded when you come back (two WebGPU pages running at once can hang
-      the GPU and freeze the Mac). `off` exempts a chat whose pages do no
-      heavy GPU work, so they keep running; `on` removes the exemption.
+  desk heavy <chat> on|off
+      Pages keep running while their tab is hidden, but at most one GPU-heavy
+      chat's pages are live at a time (two WebGPU pages running at once can
+      hang the GPU and freeze the Mac). A GPU-heavy chat takes the GPU when
+      its agent runs `show`, or when you switch to its tab; the other one is
+      paused, and reloads when you switch to it. A `show` into a hidden chat
+      while another GPU-heavy chat is in view waits until you leave that tab.
+      Every chat counts as GPU-heavy unless exempted: `off` exempts one, `on`
+      removes the exemption. (`desk pause` is the old name.)
   desk migrate webkit|chrome
       Switch every open desk chat to iTerm2 browser panes or Chrome windows.
   desk watch
@@ -80,7 +84,7 @@ LAUNCH_LABEL = "org.mgr.desk-watch"
 LAUNCH_PLIST = Path.home() / "Library/LaunchAgents" / f"{LAUNCH_LABEL}.plist"
 STATE = HERE / "state.json"  # {chat name: {pane number: last url}}
 RESTORING = HERE / ".restoring"  # present while `desk` restores; the watcher then doesn't save geometry
-SETTINGS = HERE / "settings.json"  # {"keep_live": [chats exempt from pausing]}
+SETTINGS = HERE / "settings.json"  # {"keep_live": [chats that aren't GPU-heavy]}
 SESSION = HERE / "session.json"  # chats in tab order, selected chat, window frame, chat widths
 
 
@@ -210,11 +214,11 @@ def keep_live():
     return set(load_settings().get("keep_live", []))
 
 
-def pauses(name):
-    """Every desk chat's pages are blanked while its tab is hidden, unless the
-    chat is exempted. Two WebGPU pages running at once hung the GPU and froze
-    the Mac (2026-12-03), so pausing is the default: new projects are covered
-    without anyone remembering to turn it on."""
+def gpu_heavy(name):
+    """Every desk chat counts as GPU-heavy unless exempted: at most one
+    GPU-heavy chat's pages run at a time. Two WebGPU pages running at once hung
+    the GPU and froze the Mac (2026-12-03), so heavy is the default: new
+    projects are covered without anyone remembering to turn it on."""
     return bool(name) and name not in keep_live()
 
 
@@ -371,7 +375,7 @@ def write_prompts():
             continue
         held = (" Your browser pane was NOT reloaded (GPU-heavy pages can crash the Mac again): it shows a "
                 "marker page or nothing. Load the page yourself with `show <url>` once it's safe."
-                if pauses(name) else "")
+                if gpu_heavy(name) else "")
         prompt = (HOOK_PROMPT if (project / ".mgr/onboot").exists() else BOOT_PROMPT).format(why=why, held=held)
         (PROMPTS / name).write_text(prompt + (MGR_PROMPT if name == "mgr" else ""))
     PROMPTS_READY.touch()
@@ -567,7 +571,7 @@ async def cmd_open(connection, args):
         await chrome_front(args.name, urls)
         await chat.async_activate(select_tab=True, order_window_front=True)
         return
-    hold = BOOT_HOLD and not urls and pauses(args.name)
+    hold = BOOT_HOLD and not urls and gpu_heavy(args.name)
     if hold:  # after a restart: a page that hung the GPU mustn't reload itself
         await chat.async_set_variable("user.deskheld", "1")
         log(f"{args.name}: pages held after restart")
@@ -609,7 +613,7 @@ async def restore(connection, session):
         app = await iterm2.async_get_app(connection)
         for name in session["chats"]:
             found = await find_chat(app, name)
-            if found and pauses(name):
+            if found and gpu_heavy(name):
                 await hold_chat(app, found[1], found[2], name)
     for name in session["chats"]:
         await cmd_open(connection, chat_args(name))
@@ -704,7 +708,7 @@ async def cmd_status(connection, name):
             if e.get("chat") == name:
                 last[e["pane"]] = e
     out = {"chat": name, "showing": (app.get_window_for_tab(tab.tab_id).current_tab.tab_id == tab.tab_id),
-           "paused": bool(await var(chat, "user.deskpaused")), "held": bool(await var(chat, "user.deskheld")),
+           "paused": bool(await var(chat, "user.deskpaused")), "held": bool(await var(chat, "user.deskheld")), "waiting": bool(await var(chat, "user.deskwaiting")),
            "panes": []}
     for i, pane in enumerate(await browser_panes(tab), 1):
         info = {"pane": i, "title": await var(pane, "name"), "host": await var(pane, "hostname"),
@@ -918,7 +922,7 @@ async def handle_show(app, session_id, value):
         await size_chat(session, tab, sum(s.grid_size.width for s in tab.sessions))
     if url in ("about:blank", "https://about:blank", "http://about:blank", "blank", "https://blank"):
         url = BLANK + "?blank=1"  # iTerm2 refuses about:blank; this page runs nothing
-    taint = gpu_taint() if pauses(name) and not url.startswith(BLANK) else None
+    taint = gpu_taint() if gpu_heavy(name) and not url.startswith(BLANK) else None
     if taint:
         why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or desk gpu clear)"
         log(f"{name}: pane {pane} <- {url} REFUSED ({why})")
@@ -926,18 +930,30 @@ async def handle_show(app, session_id, value):
         remember(name, pane, url)
         await hold_chat(app, tab, session, name, why)
         return
-    if pauses(name) and not is_showing(app, tab) and not url.startswith(BLANK):
-        # a GPU-heavy chat's tab is hidden: loading now would run two WebGPU pages at once
+    viewing = (await gpu_in_view(app, tab)) if gpu_heavy(name) and not url.startswith(BLANK) else None
+    if viewing:
+        # another GPU-heavy chat is in front of Ash: it keeps the GPU until Ash leaves it
         remember(name, pane, url)
-        log(f"{name}: pane {pane} <- {url} deferred (tab hidden; loads when shown)")
-        log_nav(name, pane, url, "show-deferred")
-        if not await var(session, "user.deskpaused"):
-            await session.async_set_variable("user.deskpaused", "1")
+        log(f"{name}: pane {pane} <- {url} waiting ({viewing} is in view)")
+        log_nav(name, pane, url, "show-waiting")
+        live = await live_gpu(session, name)
+        for p in await browser_panes(tab):
+            if live or await var(p, "user.deskpane") == str(pane):
+                await blank_pane(p, name, gpu_page(viewing, url))
+        await session.async_set_variable("user.deskpaused", "1")
+        await session.async_set_variable("user.deskwaiting", "1")
         if await var(session, "user.deskheld"):
             await session.async_set_variable("user.deskheld", "")
         return
-    if pauses(name) and not url.startswith(BLANK):
+    if gpu_heavy(name) and not url.startswith(BLANK):
         await one_gpu_page(app, keep=tab)
+        if await var(session, "user.deskpaused") or await var(session, "user.deskwaiting"):
+            # its other panes were paused: bring them back along with this one
+            await session.async_set_variable("user.deskpaused", "")
+            await session.async_set_variable("user.deskwaiting", "")
+            for p, u in zip(panes, saved_urls(name)):
+                if await var(p, "user.deskpane") != str(pane) and real_url(u):
+                    asyncio.create_task(navigate(p, u, name))
     log(f"{session_id}: pane {pane} <- {url}")
     log_nav(name, pane, url, "show")
     if await var(session, "user.deskheld"):
@@ -1038,26 +1054,32 @@ async def watch_pane(connection, app, session_id):
 BLANK = "http://localhost:8700/paused"  # served by the mgr dashboard; about:blank is refused by load_url
 
 
-async def blank_pane(pane, name):
+async def blank_pane(pane, name, page=BLANK):
     """Navigate a pane to the paused page. Some pages ignore a plain load (a
     beforeunload handler, say), so navigate from inside the page first."""
     if not await js_ok(pane):
         try:
-            await pane.async_load_url(BLANK)
+            await pane.async_load_url(page)
         except Exception as e:
             log(f"pause {name}: {e}")
         return
     try:
         await pane.async_eval_javascript(
-            f"window.onbeforeunload = null; setTimeout(() => location.replace({json.dumps(BLANK)}), 0); return true",
+            f"window.onbeforeunload = null; setTimeout(() => location.replace({json.dumps(page)}), 0); return true",
             timeout=20)
         return
     except Exception as e:
         log(f"pause {name}: in-page navigation failed ({e}); trying load_url")
     try:
-        await pane.async_load_url(BLANK)
+        await pane.async_load_url(page)
     except Exception as e:
         log(f"pause {name}: {e}")
+
+
+def gpu_page(by, wait=None):
+    """The paused page for a GPU-heavy chat that another (by) has the GPU from."""
+    from urllib.parse import quote
+    return f"{BLANK}?gpu={quote(by or '', safe='')}" + (f"&wait={quote(wait, safe='')}" if wait else "")
 
 
 _tab_locks = {}
@@ -1074,30 +1096,58 @@ def is_showing(app, tab):
     return bool(window and window.current_tab and window.current_tab.tab_id == tab.tab_id)
 
 
-async def leave_tab(app, tab):
-    """Save the pages of the tab being left; blank them if its chat is paused when hidden."""
+async def chat_of(tab):
+    """(chat session, name) of a desk tab, or (None, None)."""
     chat = await desk_chat_session(tab)
-    if not chat:
+    return (chat, await var(chat, "user.deskchat")) if chat else (None, None)
+
+
+async def live_gpu(chat, name):
+    """A GPU-heavy chat whose pages are running (not paused or held)."""
+    return bool(chat and gpu_heavy(name) and not await var(chat, "user.deskpaused")
+                and not await var(chat, "user.deskheld"))
+
+
+def desk_tabs(app):
+    return [t for w in app.terminal_windows for t in w.tabs]
+
+
+async def leave_tab(app, tab):
+    """Save the pages of the tab being left (they keep running). If it is the
+    GPU-heavy chat in view and another one is waiting for the GPU, hand it over."""
+    chat, name = await chat_of(tab)
+    if not chat or await var(chat, "user.deskheld") or await var(chat, "user.deskpaused"):
         return
-    name = await var(chat, "user.deskchat")
-    if await var(chat, "user.deskheld"):
-        return  # held after a restart: already showing the marker page
-    panes = await browser_panes(tab)
-    if not pauses(name):
-        for pane in panes:
-            asyncio.create_task(capture_url(app, pane))
+    for pane in await browser_panes(tab):
+        asyncio.create_task(capture_url(app, pane))
+    if not gpu_heavy(name):
+        return
+    for t in desk_tabs(app):
+        c, n = await chat_of(t)
+        if c and t.tab_id != tab.tab_id and await var(c, "user.deskwaiting"):
+            await asyncio.sleep(RESUME_DEBOUNCE)
+            if is_showing(app, tab):
+                return  # came straight back
+            log(f"{n}: you left {name}; it gets the GPU it was waiting for")
+            await take_gpu(app, t)
+            return
+
+
+async def bump(app, tab, by):
+    """Pause a GPU-heavy chat's pages because chat `by` is taking the GPU."""
+    chat, name = await chat_of(tab)
+    if not await live_gpu(chat, name):
         return
     async with tab_lock(name):
         if await var(chat, "user.deskpaused"):
             return
+        panes = await browser_panes(tab)
         for pane in panes:
             await capture_url(app, pane)  # save first, then blank
-        if is_showing(app, tab):
-            return  # switched back while saving
         for pane in panes:
-            await blank_pane(pane, name)
+            await blank_pane(pane, name, gpu_page(by))
         await chat.async_set_variable("user.deskpaused", "1")
-        log(f"{name}: paused (tab hidden)")
+        log(f"{name}: paused ({by} has the GPU)")
 
 
 RESUME_DEBOUNCE = 2   # seconds a tab must stay shown before its paused pages reload
@@ -1105,50 +1155,63 @@ TEARDOWN_WAIT = 3     # seconds to let a blanked WebGPU page release the GPU bef
 
 
 async def one_gpu_page(app, keep):
-    """At most one GPU-heavy page alive across the desk: blank every other
-    pausing chat's live pages (and give the GPU time to let go) before one loads.
-    Two WebGPU pages at once hung the GPU on Dec 4 and again at 04:38 on Dec 6."""
+    """At most one GPU-heavy chat's pages alive across the desk: pause every
+    other one (and give the GPU time to let go) before keep's load. Two WebGPU
+    pages at once hung the GPU on Dec 4 and again at 04:38 on Dec 6."""
+    _c, by = await chat_of(keep)
     blanked = False
-    for w in app.terminal_windows:
-        for t in w.tabs:
-            if t.tab_id == keep.tab_id:
-                continue
-            chat = await desk_chat_session(t)
-            name = await var(chat, "user.deskchat") if chat else None
-            if not chat or not pauses(name) or await var(chat, "user.deskpaused") or await var(chat, "user.deskheld"):
-                continue
-            await leave_tab(app, t)
+    for t in desk_tabs(app):
+        if t.tab_id == keep.tab_id:
+            continue
+        chat, name = await chat_of(t)
+        if await live_gpu(chat, name):
+            await bump(app, t, by)
             blanked = True
     if blanked:
         await asyncio.sleep(TEARDOWN_WAIT)
 
 
-async def enter_tab(app, tab):
-    """Reload the pages of a paused chat when its tab is shown again."""
-    chat = await desk_chat_session(tab)
-    if not chat:
-        return
-    name = await var(chat, "user.deskchat")
-    if await var(chat, "user.deskheld"):
-        return  # held after a restart until the agent runs `show`
-    if not await var(chat, "user.deskpaused"):
-        return
-    await asyncio.sleep(RESUME_DEBOUNCE)  # a quick flick through tabs loads nothing
-    if not is_showing(app, tab):
+async def take_gpu(app, tab):
+    """Give a GPU-heavy chat the GPU: pause the other one, reload its pages."""
+    chat, name = await chat_of(tab)
+    if not chat or await var(chat, "user.deskheld"):
         return
     await one_gpu_page(app, keep=tab)
     async with tab_lock(name):
-        if not await var(chat, "user.deskpaused") or not is_showing(app, tab):
+        if not await var(chat, "user.deskpaused"):
             return
         await chat.async_set_variable("user.deskpaused", "")
+        await chat.async_set_variable("user.deskwaiting", "")
         for pane, url in zip(await browser_panes(tab), saved_urls(name)):
-            if not real_url(url):
-                continue
-            try:
-                await pane.async_load_url(url)
-            except Exception as e:
-                log(f"resume {name}: {e}")
-        log(f"{name}: resumed")
+            if real_url(url):
+                log_nav(name, await var(pane, "user.deskpane"), url, "resume")
+                asyncio.create_task(navigate(pane, url, name))
+        log(f"{name}: resumed (has the GPU)")
+
+
+async def enter_tab(app, tab):
+    """Switching to a paused GPU-heavy chat gives it the GPU."""
+    chat, name = await chat_of(tab)
+    if not chat or await var(chat, "user.deskheld"):
+        return  # held after a restart until the agent runs `show`
+    await asyncio.sleep(RESUME_DEBOUNCE)  # a quick flick through tabs loads nothing
+    if not is_showing(app, tab):
+        return
+    if await var(chat, "user.deskpaused"):
+        await take_gpu(app, tab)
+    elif await live_gpu(chat, name):
+        await one_gpu_page(app, keep=tab)  # in case two got going (a restore, say)
+
+
+async def gpu_in_view(app, other_than):
+    """The name of a live GPU-heavy chat showing in some window, other than this tab."""
+    for w in app.terminal_windows:
+        t = w.current_tab
+        if t and t.tab_id != other_than.tab_id:
+            chat, name = await chat_of(t)
+            if await live_gpu(chat, name):
+                return name
+    return None
 
 
 async def adopt_link_tab(app, session_id, last_desk_tab):
@@ -1289,13 +1352,17 @@ async def cmd_watch(connection):
         for t in w.tabs:
             chat = await desk_chat_session(t)
             name = await var(chat, "user.deskchat") if chat else None
-            if chat and pauses(name) and holding:
+            if chat and gpu_heavy(name) and holding:
                 asyncio.create_task(hold_chat(app, t, chat, name))
-            elif chat and t is not w.current_tab and pauses(name):
-                asyncio.create_task(leave_tab(app, t))
         if w.current_tab and await desk_chat_session(w.current_tab):
             previous_tab["id"] = w.current_tab.tab_id
 
+    if not holding:
+        # one GPU-heavy chat live: the one in view if any, else the first
+        live = [t for t in desk_tabs(app) if await live_gpu(*await chat_of(t))]
+        if len(live) > 1:
+            keep = next((t for t in live if is_showing(app, t)), live[0])
+            asyncio.create_task(one_gpu_page(app, keep))
     log("desk watcher running")
     asyncio.create_task(track_focus())
     asyncio.create_task(watch_new_sessions())
@@ -1314,7 +1381,7 @@ async def cmd_watch(connection):
                     for t in w.tabs:
                         chat = await desk_chat_session(t)
                         name = await var(chat, "user.deskchat") if chat else None
-                        if chat and pauses(name):
+                        if chat and gpu_heavy(name):
                             await hold_chat(app, t, chat, name, why)
             elif tainted and not taint:
                 log("GPU taint cleared")
@@ -1397,13 +1464,13 @@ def main():
         taint = gpu_taint()
         print(json.dumps({"tainted": bool(taint), **(taint or {})}, indent=2))
         return
-    if argv[:1] == ["pause"]:
+    if argv[:1] in (["heavy"], ["pause"]):
         if len(argv) != 3 or argv[2] not in ("on", "off"):
-            sys.exit("usage: desk pause <chat> on|off   (on, the default: blank the chat's pages while its tab is hidden;\n"
-                     "off: keep them running, for pages with no heavy GPU work)\n"
-                     f"kept running: {', '.join(sorted(keep_live())) or 'none'}; every other chat pauses")
+            sys.exit("usage: desk heavy <chat> on|off   (on, the default: at most one GPU-heavy chat's pages run at a time;\n"
+                     "off: the chat's pages do no heavy GPU work and always run)\n"
+                     f"not GPU-heavy: {', '.join(sorted(keep_live())) or 'none'}; every other chat is")
         set_pause(argv[1], argv[2] == "on")
-        print(f"{argv[1]}: pause when hidden {argv[2]}; restart the watcher to apply: "
+        print(f"{argv[1]}: GPU-heavy {argv[2]}; restart the watcher to apply: "
               "launchctl kickstart -k gui/$(id -u)/org.mgr.desk-watch")
         return
     if argv == ["--write-prompts"]:
