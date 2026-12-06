@@ -22,6 +22,11 @@
   desk gather
       Bring desk tabs that were dragged out into their own windows back into
       the desk window, in their saved order.
+  desk status [chat]
+      What each of the chat's browser panes holds now, as JSON: address, title,
+      how long it has been loaded, whether the page answers (no answer in 5 s:
+      crashed or hung), and the last load desk made. Every load is also logged
+      to desk/nav.log.
   desk pause <chat> on|off
       Every chat's pages are blanked while its tab isn't showing, and
       reloaded when you come back (two WebGPU pages running at once can hang
@@ -48,6 +53,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import iterm2
@@ -208,7 +214,16 @@ def set_pause(name, on):
 
 
 def log(*a):
-    print(*a, file=sys.stderr, flush=True)
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+
+NAVLOG = HERE / "nav.log"  # one JSON line per page a desk pane is told to load
+
+
+def log_nav(chat, pane, url, via):
+    with NAVLOG.open("a") as f:
+        f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "chat": chat,
+                            "pane": int(pane), "url": url, "via": via}) + "\n")
 
 
 # ---------- layout helpers ----------
@@ -298,11 +313,22 @@ CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
 
 
 FIRST_PROMPTS = {}  # chat name -> prompt its claude starts with (set by `desk --boot`)
+BOOT_HOLD = False  # set by `desk --boot`: don't reload GPU-heavy pages after a restart
+
+
+def held_page(url):
+    """The marker page shown instead of a held page; the real address stays saved."""
+    from urllib.parse import quote
+    return f"{BLANK}?held={quote(url or '', safe='')}"
 
 BOOT_PROMPT = ("[desk, automatic] The Mac just restarted{why}, and desk reopened this chat. "
                "If this project had servers or other background processes running before (dev servers, "
                "watchers, test runners left going), start them again now, the same way as before. "
-               "Don't start anything that wasn't running. Then say in one line what you restarted, or that nothing needed it.")
+               "Don't start anything that wasn't running. Then say in one line what you restarted, or that nothing needed it.{held}")
+HOOK_PROMPT = ("[desk, automatic] The Mac just restarted{why}, and desk reopened this chat. "
+               "This project's boot hook (.mgr/onboot) has already run to bring its servers back; its output is in "
+               ".mgr/onboot.log. Check that everything it should have started is up and working, fix anything that isn't, "
+               "then say in one line what state things are in.{held}")
 MGR_PROMPT = (" Also: mgr's diagnosis of why the Mac restarted is in ~/projects/mgr/restart/report.md. "
               "Read it, look closer at anything that needs it (the reports it names), and tell Ash briefly what happened "
               "and what, if anything, should change.")
@@ -388,8 +414,15 @@ async def cmd_open(connection, args):
         await chrome_front(args.name, urls)
         await chat.async_activate(select_tab=True, order_window_front=True)
         return
+    hold = BOOT_HOLD and not urls and pauses(args.name)
+    if hold:  # after a restart: a page that hung the GPU mustn't reload itself
+        await chat.async_set_variable("user.deskheld", "1")
+        log(f"{args.name}: pages held after restart")
     for url in urls or saved_urls(args.name) or [None]:
-        await add_browser(chat, tab, url)
+        shown = held_page(url) if hold and url else url
+        await add_browser(chat, tab, shown)
+        if shown:
+            log_nav(args.name, len(await browser_panes(tab)), shown, "boot-hold" if hold else "restore")
     if other:  # match the chats already in the desk window
         await set_divider(chat, tab, other[2].grid_size.width)
     else:
@@ -489,6 +522,42 @@ async def cmd_gather(connection):
     await strays[0].async_select()
     await main.async_activate()
     print("desk gather: brought back " + ", ".join(names[t.tab_id] for t in strays))
+
+
+async def cmd_status(connection, name):
+    """`desk status [chat]`: what each of a chat's browser panes holds right now,
+    as JSON. Asks each page for its address; a page that doesn't answer within
+    5 s is reported as not responding (crashed, or hung on a frame)."""
+    app = await iterm2.async_get_app(connection)
+    found = await find_chat(app, name)
+    if not found:
+        sys.exit(f"desk status: no chat {name!r} open")
+    _w, tab, chat = found
+    name = await var(chat, "user.deskchat")
+    last = {}
+    if NAVLOG.exists():
+        for line in NAVLOG.read_text().splitlines()[-500:]:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if e.get("chat") == name:
+                last[e["pane"]] = e
+    out = {"chat": name, "showing": (app.get_window_for_tab(tab.tab_id).current_tab.tab_id == tab.tab_id),
+           "paused": bool(await var(chat, "user.deskpaused")), "held": bool(await var(chat, "user.deskheld")),
+           "panes": []}
+    for i, pane in enumerate(await browser_panes(tab), 1):
+        info = {"pane": i, "title": await var(pane, "name"), "host": await var(pane, "hostname"),
+                "last_load": last.get(i)}
+        try:
+            r = await pane.async_eval_javascript(
+                "return JSON.stringify({url: location.href, readyState: document.readyState, "
+                "loadedFor: Math.round(performance.now() / 1000)})", timeout=5)
+            info.update(json.loads(r), responding=True)
+        except Exception as e:
+            info.update(responding=False, error=str(e)[:120])
+        out["panes"].append(info)
+    print(json.dumps(out, indent=2))
 
 
 async def cmd_adopt(connection, name, urls):
@@ -610,12 +679,40 @@ async def handle_show(app, session_id, value):
         added = True
     if added:
         await size_chat(session, tab, sum(s.grid_size.width for s in tab.sessions))
+    if url in ("about:blank", "https://about:blank", "http://about:blank", "blank", "https://blank"):
+        url = BLANK + "?blank=1"  # iTerm2 refuses about:blank; this page runs nothing
     log(f"{session_id}: pane {pane} <- {url}")
+    log_nav(name, pane, url, "show")
+    if await var(session, "user.deskheld"):
+        await session.async_set_variable("user.deskheld", "")
+        log(f"{name}: released (show)")
     remember(await session.async_get_variable("user.deskchat"), pane, url)
+    await navigate(panes[pane - 1], url, name)
+
+
+async def navigate(pane, url, name):
+    """Load url in a pane and check it took: iTerm2 sometimes ignores a load
+    (seen with the dashboard and the visualiser), so read the address back and,
+    if it didn't change, navigate from inside the page."""
     try:
-        await panes[pane - 1].async_load_url(url)
+        await pane.async_load_url(url)
     except Exception as e:
-        log(f"load_url failed: {e}")
+        log(f"{name}: load_url failed: {e}")
+    await asyncio.sleep(2)
+    try:
+        now = await pane.async_eval_javascript("return location.href", timeout=5)
+    except Exception as e:
+        log(f"{name}: page didn't answer after load ({str(e)[:80]})")
+        return
+    if isinstance(now, str) and now.rstrip("/") == url.rstrip("/"):
+        return
+    log(f"{name}: load ignored (still {now}); navigating from inside the page")
+    try:
+        await pane.async_eval_javascript(
+            f"window.onbeforeunload = null; setTimeout(() => location.replace({json.dumps(url)}), 0); return true",
+            timeout=10)
+    except Exception as e:
+        log(f"{name}: in-page navigation failed: {e}")
 
 
 async def desk_chat_session(tab):
@@ -715,6 +812,8 @@ async def leave_tab(app, tab):
     if not chat:
         return
     name = await var(chat, "user.deskchat")
+    if await var(chat, "user.deskheld"):
+        return  # held after a restart: already showing the marker page
     panes = await browser_panes(tab)
     if not pauses(name):
         for pane in panes:
@@ -739,6 +838,8 @@ async def enter_tab(app, tab):
     if not chat:
         return
     name = await var(chat, "user.deskchat")
+    if await var(chat, "user.deskheld"):
+        return  # held after a restart until the agent runs `show`
     async with tab_lock(name):
         if not await var(chat, "user.deskpaused"):
             return
@@ -944,6 +1045,9 @@ def main():
     if argv == ["gather"]:
         iterm2.run_until_complete(cmd_gather)
         return
+    if argv[:1] == ["status"] and len(argv) <= 2:
+        iterm2.run_until_complete(lambda c: cmd_status(c, argv[1] if len(argv) > 1 else None))
+        return
     if argv[:1] == ["pause"]:
         if len(argv) != 3 or argv[2] not in ("on", "off"):
             sys.exit("usage: desk pause <chat> on|off   (on, the default: blank the chat's pages while its tab is hidden;\n"
@@ -960,8 +1064,15 @@ def main():
         first = report.read_text().splitlines()[0] if report.exists() else ""
         why = " unexpectedly (a crash or forced restart)" if first.startswith("abnormal") else ""
         for name in load_session()["chats"]:
-            if (Path.home() / "projects" / name).is_dir():
-                FIRST_PROMPTS[name] = BOOT_PROMPT.format(why=why) + (MGR_PROMPT if name == "mgr" else "")
+            project = Path.home() / "projects" / name
+            if project.is_dir():
+                held = (" Your browser pane was NOT reloaded (GPU-heavy pages can crash the Mac again): it shows a "
+                        "marker page with the held address. Load the page yourself with `show <url>` once it's safe."
+                        if pauses(name) else "")
+                prompt = (HOOK_PROMPT if (project / ".mgr/onboot").exists() else BOOT_PROMPT).format(why=why, held=held)
+                FIRST_PROMPTS[name] = prompt + (MGR_PROMPT if name == "mgr" else "")
+        global BOOT_HOLD
+        BOOT_HOLD = True
         start_watcher()
         iterm2.run_until_complete(cmd_restore)
         return

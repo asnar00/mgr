@@ -282,11 +282,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/status":
             body, ctype = json.dumps(status()).encode(), "application/json"
         elif self.path.startswith("/paused"):
-            # desk loads this into a paused chat's browser pane (stops heavy WebGPU pages)
+            # desk loads this into a paused chat's browser pane (stops heavy WebGPU pages),
+            # and, with ?held=URL, into GPU-heavy panes it didn't reload after a restart
+            from html import escape
+            from urllib.parse import parse_qs, urlparse
+            held = parse_qs(urlparse(self.path).query).get("held", [""])[0]
+            msg = (f"held after a restart, not reloaded:<br><code>{escape(held)}</code><br>"
+                   "the chat's agent loads it with <code>show</code> once it's safe"
+                   if held else "" if "blank=1" in self.path else "paused while this tab is hidden")
             body = ("<!DOCTYPE html><html><head><meta charset='utf-8'><title>paused</title><style>"
                     "html{color-scheme:light dark}body{margin:0;height:100vh;display:grid;place-items:center;"
+                    "text-align:center;line-height:1.7;"
                     "font:14px -apple-system,system-ui,sans-serif;color:#888;background:Canvas}</style></head>"
-                    "<body>paused while this tab is hidden</body></html>").encode()
+                    f"<body><div>{msg}</div></body></html>").encode()
             ctype = "text/html; charset=utf-8"
         elif self.path in ("/", "/index.html"):
             body, ctype = (HERE / "index.html").read_bytes(), "text/html; charset=utf-8"

@@ -154,6 +154,37 @@ def diagnose():
         lines += ["Leading up to it:"] + [f"- {t:%H:%M} {what}" for t, what in timeline]
     if other:
         lines += ["", "Other crashes: " + ", ".join(f"{k} ×{v}" for k, v in other.most_common(8))]
+    for run in sorted(Path.home().glob("projects/*/.mgr/run.json")):
+        # a deliberate test run, written by the project before it starts (see the mac-reboots huddle)
+        try:
+            r = json.loads(run.read_text())
+            t = datetime.fromisoformat(str(r.get("started", "")).replace("Z", "+00:00"))
+            if t.tzinfo:
+                t = t.astimezone().replace(tzinfo=None)
+        except Exception:
+            r, t = {}, datetime.fromtimestamp(run.stat().st_mtime)
+        if prev <= t <= this:
+            settings = ", ".join(f"{k}={v}" for k, v in (r.get("settings") or {}).items())
+            lines += ["", f"Deliberate run ({run.parent.parent.name}, started {t:%H:%M:%S}): "
+                          f"testing **{r.get('variable', '?')}**; settings: {settings or '?'}; page: {r.get('url', '?')}"]
+            beats = run.with_name("run.log")
+            if beats.exists():
+                tail = [l for l in beats.read_text(errors="replace").splitlines() if l.strip()][-10:]
+                last_at = None
+                for l in reversed(tail):
+                    try:
+                        a = datetime.fromisoformat(json.loads(l)["at"].replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+                        last_at = a
+                        break
+                    except Exception:
+                        continue
+                if last_at:
+                    after = [et for et, _w in timeline if et >= last_at.replace(microsecond=0)]
+                    first = min(after) if after else this
+                    what = "first crash/reset report" if after else "reboot"
+                    lines += [f"Last heartbeat {last_at:%H:%M:%S}; {what} at {first:%H:%M:%S}, "
+                              f"{(first - last_at).total_seconds():.0f} s later."]
+                lines += ["Last lines of run.log:", "```"] + tail + ["```"]
     lines += ["", "Reports: /Library/Logs/DiagnosticReports and ~/Library/Logs/DiagnosticReports (and their Retired folders)."]
     md = "\n".join(lines) + "\n"
     REPORT.write_text(md)
