@@ -147,7 +147,10 @@ def diagnose():
     else:
         culprit = "A normal restart or shutdown."
 
+    waited = (datetime.now() - this).total_seconds()  # diagnose runs at login, from org.mgr.boot
     lines = [f"{verdict}: restart at {this:%Y-%m-%d %H:%M} (previous boot {prev:%Y-%m-%d %H:%M})", ""]
+    if waited > 90:
+        lines += [f"Login came {waited / 60:.0f} min after boot (FileVault and login screen), so recovery started then.", ""]
     lines += causes or ["No reset or panic records: a normal restart."]
     lines += ["", culprit, ""]
     if timeline:

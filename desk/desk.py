@@ -312,8 +312,114 @@ CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
               " || claude --dangerously-skip-permissions; exec zsh -l")
 
 
-FIRST_PROMPTS = {}  # chat name -> prompt its claude starts with (set by `desk --boot`)
+PROMPTS = HERE / "prompts"  # one-shot prompts, read (and deleted) by claude-start
+PROMPTS_READY = HERE.parent / "restart/prompts.ready"  # touched once this boot's prompts are written
 BOOT_HOLD = False  # set by `desk --boot`: don't reload GPU-heavy pages after a restart
+
+
+def boot_time():
+    return int(re.search(r"sec = (\d+)", subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"],
+                         capture_output=True, text=True).stdout).group(1))
+
+
+HELD_BOOT = HERE / ".held-boot"  # the boot whose GPU-heavy pages have been held (once per boot)
+
+
+def hold_due():
+    """True right after a boot until the pages have been held once for it, so
+    restarting the watcher later never blanks a page an agent has loaded since."""
+    if time.time() - boot_time() > 15 * 60:
+        return False
+    try:
+        return int(HELD_BOOT.read_text()) != boot_time()
+    except Exception:
+        return True
+
+
+def mark_held():
+    HELD_BOOT.write_text(str(boot_time()))
+
+
+def prompts_written():
+    return PROMPTS_READY.exists() and PROMPTS_READY.stat().st_mtime >= boot_time()
+
+
+def write_prompts():
+    """After a restart: leave each local chat a one-shot prompt (picked up by
+    claude-start, whether desk or iTerm2's own window restore starts the tab)."""
+    report = HERE.parent / "restart/report.md"
+    first = report.read_text().splitlines()[0] if report.exists() else ""
+    why = " unexpectedly (a crash or forced restart)" if first.startswith("abnormal") else " (a normal restart)"
+    PROMPTS.mkdir(exist_ok=True)
+    for name in load_session()["chats"]:
+        project = Path.home() / "projects" / name
+        if not project.is_dir():
+            continue
+        held = (" Your browser pane was NOT reloaded (GPU-heavy pages can crash the Mac again): it shows a "
+                "marker page or nothing. Load the page yourself with `show <url>` once it's safe."
+                if pauses(name) else "")
+        prompt = (HOOK_PROMPT if (project / ".mgr/onboot").exists() else BOOT_PROMPT).format(why=why, held=held)
+        (PROMPTS / name).write_text(prompt + (MGR_PROMPT if name == "mgr" else ""))
+    PROMPTS_READY.touch()
+
+
+async def wait_for_dashboard(seconds=60):
+    """The held and paused pages are served by the dashboard; at boot it may not be up yet."""
+    import urllib.request
+    for _ in range(seconds):
+        try:
+            await asyncio.to_thread(urllib.request.urlopen, BLANK, timeout=1)
+            return True
+        except Exception:
+            await asyncio.sleep(1)
+    log("dashboard not answering; loading the held page anyway")
+    return False
+
+
+async def hold_chat(app, tab, chat, name):
+    """Show the held-page marker in a GPU-heavy chat's panes until its agent runs `show`."""
+    if await var(chat, "user.deskheld"):
+        return
+    await chat.async_set_variable("user.deskheld", "1")
+    await wait_for_dashboard()
+    for i, (pane, url) in enumerate(zip(await browser_panes(tab), saved_urls(name) + [None] * 9), 1):
+        await navigate(pane, held_page(url), name)
+        log_nav(name, i, held_page(url), "boot-hold")
+    log(f"{name}: pages held after restart")
+
+
+_js_ok = {"at": 0, "hosts": set()}
+
+
+def js_allowed_hosts():
+    """Hosts whose pages iTerm2 lets scripts read without asking (Ash answered
+    "always allow"). Desk runs JavaScript only in those pages: anywhere else
+    iTerm2 would put up a permission dialog, which blocks unattended recovery."""
+    if time.time() - _js_ok["at"] > 60:
+        import plistlib
+        try:
+            out = subprocess.run(["defaults", "export", "com.googlecode.iterm2", "-"],
+                                 capture_output=True, timeout=10).stdout
+            prefs = plistlib.loads(out)
+            hosts = set()
+            def walk(o):
+                if isinstance(o, dict):
+                    for k, v in o.items():
+                        m = re.match(r"NoSyncBrowserJavaScriptAllowed_(https?://([^:/]+)(:\d+)?)$", str(k))
+                        if m and (v == 1 or (isinstance(v, dict) and v.get("episode") == "permanent")):
+                            hosts.add(m.group(2))
+                            hosts.add(m.group(1))  # the exact origin too
+                        walk(v)
+            walk(prefs)
+            _js_ok.update(at=time.time(), hosts=hosts)
+        except Exception as e:
+            log(f"js_allowed_hosts: {e}")
+    return _js_ok["hosts"]
+
+
+async def js_ok(pane):
+    host = await var(pane, "hostname")
+    return bool(host) and host in js_allowed_hosts()
 
 
 def held_page(url):
@@ -334,20 +440,11 @@ MGR_PROMPT = (" Also: mgr's diagnosis of why the Mac restarted is in ~/projects/
               "and what, if anything, should change.")
 
 
-def claude_cmd(name):
-    prompt = FIRST_PROMPTS.get(name)
-    if not prompt:
-        return CLAUDE_CMD
-    q = shlex.quote(prompt)
-    return (f"claude install; claude --continue --dangerously-skip-permissions {q}"
-            f" || claude --dangerously-skip-permissions {q}; exec zsh -l")
-
-
 def chat_command(args):
     if args.cmd_override:  # testing: run something other than claude, locally
         inner = f"cd {shlex.quote(str(args.local_dir or Path.home()))} && {args.cmd_override}"
     elif args.local_dir:
-        inner = f"cd {shlex.quote(str(args.local_dir))} && {claude_cmd(args.name)}"
+        inner = f"cd {shlex.quote(str(args.local_dir))} && exec {shlex.quote(str(HERE / 'claude-start'))}"
     else:  # mini: deskattach finds ~/projects/<name> or ~/<name> there
         return " ".join(shlex.quote(c) for c in [str(MINI), "--chat", args.name])
     return " ".join(shlex.quote(c) for c in ["/bin/zsh", "-lc", inner])
@@ -451,6 +548,13 @@ async def cmd_restore(connection):
 
 
 async def restore(connection, session):
+    if BOOT_HOLD and hold_due():  # tabs iTerm2 restored itself: hold their GPU-heavy pages before cycling tabs
+        mark_held()
+        app = await iterm2.async_get_app(connection)
+        for name in session["chats"]:
+            found = await find_chat(app, name)
+            if found and pauses(name):
+                await hold_chat(app, found[1], found[2], name)
     for name in session["chats"]:
         await cmd_open(connection, chat_args(name))
     app = await iterm2.async_get_app(connection)
@@ -549,6 +653,10 @@ async def cmd_status(connection, name):
     for i, pane in enumerate(await browser_panes(tab), 1):
         info = {"pane": i, "title": await var(pane, "name"), "host": await var(pane, "hostname"),
                 "last_load": last.get(i)}
+        if not await js_ok(pane):
+            info.update(responding=None, note="not checked: iTerm2 would ask permission to run scripts on this site")
+            out["panes"].append(info)
+            continue
         try:
             r = await pane.async_eval_javascript(
                 "return JSON.stringify({url: location.href, readyState: document.readyState, "
@@ -699,6 +807,9 @@ async def navigate(pane, url, name):
     except Exception as e:
         log(f"{name}: load_url failed: {e}")
     await asyncio.sleep(2)
+    origin = re.match(r"https?://[^/?#]+", url)
+    if not origin or origin.group(0) not in js_allowed_hosts():
+        return  # can't check without a permission dialog
     try:
         now = await pane.async_eval_javascript("return location.href", timeout=5)
     except Exception as e:
@@ -741,6 +852,8 @@ async def capture_url(app, pane):
         name = await chat.async_get_variable("user.deskchat") if chat else None
         if not name:
             return
+        if not await js_ok(pane):
+            return
         url = await pane.async_eval_javascript("return location.href", timeout=120)
         if isinstance(url, str) and url.startswith("http") and not url.startswith(BLANK):
             if saved_urls(name)[int(number) - 1:int(number)] != [url]:
@@ -779,6 +892,12 @@ BLANK = "http://localhost:8700/paused"  # served by the mgr dashboard; about:bla
 async def blank_pane(pane, name):
     """Navigate a pane to the paused page. Some pages ignore a plain load (a
     beforeunload handler, say), so navigate from inside the page first."""
+    if not await js_ok(pane):
+        try:
+            await pane.async_load_url(BLANK)
+        except Exception as e:
+            log(f"pause {name}: {e}")
+        return
     try:
         await pane.async_eval_javascript(
             f"window.onbeforeunload = null; setTimeout(() => location.replace({json.dumps(BLANK)}), 0); return true",
@@ -985,10 +1104,16 @@ async def cmd_watch(connection):
         if w.current_tab and await desk_chat_session(w.current_tab):
             last_desk_tab[w.window_id] = w.current_tab.tab_id
 
+    holding = hold_due()
+    if holding:
+        mark_held()
     for w in app.terminal_windows:
         for t in w.tabs:
             chat = await desk_chat_session(t)
-            if chat and t is not w.current_tab and pauses(await var(chat, "user.deskchat")):
+            name = await var(chat, "user.deskchat") if chat else None
+            if chat and pauses(name) and holding:
+                asyncio.create_task(hold_chat(app, t, chat, name))
+            elif chat and t is not w.current_tab and pauses(name):
                 asyncio.create_task(leave_tab(app, t))
         if w.current_tab and await desk_chat_session(w.current_tab):
             previous_tab["id"] = w.current_tab.tab_id
@@ -1057,20 +1182,14 @@ def main():
         print(f"{argv[1]}: pause when hidden {argv[2]}; restart the watcher to apply: "
               "launchctl kickstart -k gui/$(id -u)/org.mgr.desk-watch")
         return
+    if argv == ["--write-prompts"]:
+        write_prompts()
+        return
     if argv == ["--boot"]:
-        # at login after a restart (restart/onboot.sh): restore the desk, and start each
-        # local chat with a prompt to bring its servers back; mgr also explains the restart
-        report = HERE.parent / "restart/report.md"
-        first = report.read_text().splitlines()[0] if report.exists() else ""
-        why = " unexpectedly (a crash or forced restart)" if first.startswith("abnormal") else ""
-        for name in load_session()["chats"]:
-            project = Path.home() / "projects" / name
-            if project.is_dir():
-                held = (" Your browser pane was NOT reloaded (GPU-heavy pages can crash the Mac again): it shows a "
-                        "marker page with the held address. Load the page yourself with `show <url>` once it's safe."
-                        if pauses(name) else "")
-                prompt = (HOOK_PROMPT if (project / ".mgr/onboot").exists() else BOOT_PROMPT).format(why=why, held=held)
-                FIRST_PROMPTS[name] = prompt + (MGR_PROMPT if name == "mgr" else "")
+        # at login (restart/onboot.sh): restore the desk with GPU-heavy pages held;
+        # the chats' boot prompts were written earlier by --write-prompts
+        if not prompts_written():
+            write_prompts()
         global BOOT_HOLD
         BOOT_HOLD = True
         start_watcher()

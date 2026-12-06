@@ -6,6 +6,9 @@
   <!-- at login: diagnose the restart, open iTerm2, restore the desk -->
   <key>ProgramArguments</key><array><string>__HOME__/projects/mgr/restart/onboot.sh</string></array>
   <key>RunAtLoad</key><true/>
+  <!-- the project boot hooks start servers that must outlive onboot.sh: without this,
+       launchd kills the job's leftover children when the script exits -->
+  <key>AbandonProcessGroup</key><true/>
   <key>StandardOutPath</key><string>__HOME__/projects/mgr/restart/onboot.log</string>
   <key>StandardErrorPath</key><string>__HOME__/projects/mgr/restart/onboot.log</string>
 </dict>

@@ -12,3 +12,7 @@ desk/.restoring
 restart/report.md
 restart/history.jsonl
 nav.log
+desk/prompts/
+desk/.held-boot
+restart/prompts.ready
+restart/.done-boot
