@@ -18,3 +18,4 @@ restart/prompts.ready
 restart/.done-boot
 desk/gpu-tainted
 desk/.gpu-cleared
+desk/.full

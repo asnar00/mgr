@@ -291,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
             msg = (f"<b>{escape(why)}</b><br>held, not loaded:<br><code>{escape(held)}</code>" if why else
                    f"held after a restart, not reloaded:<br><code>{escape(held)}</code><br>"
                    "the chat's agent loads it with <code>show</code> once it's safe"
-                   if held else "" if "blank=1" in self.path else "paused while this tab is hidden")
+                   if held else "blank (<code>show &lt;url&gt;</code> loads a page here)" if "blank=1" in self.path
+                   else "paused while this tab is hidden")
             body = ("<!DOCTYPE html><html><head><meta charset='utf-8'><title>paused</title><style>"
                     "html{color-scheme:light dark}body{margin:0;height:100vh;display:grid;place-items:center;"
                     "text-align:center;line-height:1.7;"

@@ -27,6 +27,10 @@
       how long it has been loaded, whether the page answers (no answer in 5 s:
       crashed or hung), and the last load desk made. Every load is also logged
       to desk/nav.log.
+  desk close <chat> <n>
+      Close the chat's browser pane n (2 or more) for good and forget its page.
+  desk full <chat> / desk unfull <chat>
+      Pane 1 fills the screen (window fullscreen, chat column shrunk to 2), and back.
   desk gpu [clear]
       After a GPU "progress timeout" reset this boot, desk holds every GPU-heavy
       page and refuses to load one until the next boot: a fresh WebGPU page soon
@@ -118,6 +122,9 @@ async def var(session, name):
         return None
 
 
+FULL = HERE / ".full"  # a chat is in `desk full`: don't save its fullscreen geometry
+
+
 def restoring():
     try:
         import time
@@ -169,6 +176,8 @@ def save_session(names, selected, geometry=None):
     data = {"chats": names, "selected": selected}
     if restoring():
         return  # a restore is building the desk; its sizes are temporary
+    if FULL.exists():
+        geometry = None  # `desk full`: keep the chat order, not the fullscreen sizes
     if geometry:
         # Keep widths of chats that are open but momentarily unmeasured.
         geometry["widths"] = {**{k: v for k, v in old.get("widths", {}).items() if k in names},
@@ -591,7 +600,7 @@ async def cmd_restore(connection):
     try:
         await restore(connection, session)
     finally:
-        RESTORING.unlink(missing_ok=True)
+        FULL.unlink(missing_ok=True)
 
 
 async def restore(connection, session):
@@ -713,6 +722,79 @@ async def cmd_status(connection, name):
             info.update(responding=False, error=str(e)[:120])
         out["panes"].append(info)
     print(json.dumps(out, indent=2))
+
+
+async def cmd_close_pane(connection, name, number):
+    """`desk close <chat> <n>`: close browser pane n (2 or more) for good, and forget its page."""
+    app = await iterm2.async_get_app(connection)
+    found = await find_chat(app, name)
+    if not found:
+        sys.exit(f"desk close: no chat {name!r} open")
+    _w, tab, _chat = found
+    panes = await browser_panes(tab)
+    if not 2 <= number <= len(panes):
+        sys.exit(f"desk close: {name} has panes 1–{len(panes)}; pane 1 stays (use `show blank` to empty it)")
+    await panes[number - 1].async_close(force=True)
+    state = load_state()
+    old = state.get(name, {})
+    state[name] = {str(i if i < number else i - 1): u for k, u in old.items()
+                   for i in [int(k)] if i != number}
+    STATE.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+    for i, pane in enumerate(await browser_panes(tab), 1):  # renumber the panes after it
+        await pane.async_set_variable("user.deskpane", str(i))
+    log(f"{name}: closed pane {number}")
+    print(f"desk close: closed {name} pane {number}")
+
+
+async def cmd_full(connection, name, on):
+    """`desk full <chat>`: pane 1 fills the screen (window fullscreen, pane maximized);
+    `desk unfull <chat>` puts it back."""
+    app = await iterm2.async_get_app(connection)
+    found = await find_chat(app, name)
+    if not found:
+        sys.exit(f"desk full: no chat {name!r} open")
+    window, tab, chat = found
+    panes = await browser_panes(tab)
+    if not panes:
+        sys.exit(f"desk full: {name} has no browser pane")
+    state = await var(chat, "user.deskfull")  # JSON {cols, fullscreen, frame} while full
+    if on == bool(state):
+        print(f"desk: {name} is already {'full' if on else 'normal'}")
+        return
+    await chat.async_activate(select_tab=True, order_window_front=True)
+    if on:
+        # Shrink the chat column rather than maximizing the pane: a maximized pane
+        # hides the chat from iTerm2's API, so it couldn't be found to undo it.
+        was = await window.async_get_fullscreen()
+        f = await window.async_get_frame()
+        await chat.async_set_variable("user.deskfull", json.dumps(
+            {"cols": chat.grid_size.width, "fullscreen": was,
+             "frame": [f.origin.x, f.origin.y, f.size.width, f.size.height]}))
+        FULL.touch()  # keep the watcher from saving the fullscreen geometry as the desk's
+        if not was:
+            await window.async_set_fullscreen(True)
+            await asyncio.sleep(1.5)
+        await set_divider(chat, tab, 2)
+    else:
+        try:
+            saved = json.loads(state)
+        except ValueError:  # the first version stored "<cols>,<was fullscreen 0|1>"
+            cols, was = state.split(",")
+            frame = load_session().get("frame")
+            saved = {"cols": int(cols), "fullscreen": was == "1", "frame": frame}
+        if not saved.get("frame") or saved["frame"][2] < 600:
+            saved["frame"] = [3, 109, 1733, 979]
+        if not saved["fullscreen"]:
+            await window.async_set_fullscreen(False)
+            await asyncio.sleep(1.5)
+            x, y, w, h = saved["frame"]
+            await window.async_set_frame(iterm2.util.Frame(iterm2.util.Point(x, y), iterm2.util.Size(w, h)))
+            await asyncio.sleep(0.5)
+        await set_divider(chat, tab, saved["cols"])
+        await chat.async_set_variable("user.deskfull", "")
+        RESTORING.unlink(missing_ok=True)
+    log(f"{name}: {'full' if on else 'unfull'}")
+    print(f"desk: {name} pane 1 {'fills the screen' if on else 'back to normal'}")
 
 
 async def cmd_adopt(connection, name, urls):
@@ -1290,8 +1372,24 @@ def main():
     if argv[:1] == ["status"] and len(argv) <= 2:
         iterm2.run_until_complete(lambda c: cmd_status(c, argv[1] if len(argv) > 1 else None))
         return
+    if argv[:1] == ["close"]:
+        if len(argv) != 3 or not argv[2].isdigit():
+            sys.exit("usage: desk close <chat> <pane-number>")
+        iterm2.run_until_complete(lambda c: cmd_close_pane(c, argv[1], int(argv[2])))
+        return
+    if argv[:1] in (["full"], ["unfull"]):
+        if len(argv) != 2:
+            sys.exit(f"usage: desk {argv[0]} <chat>")
+        iterm2.run_until_complete(lambda c: cmd_full(c, argv[1], argv[0] == "full"))
+        return
     if argv[:1] == ["gpu"]:
         if argv[1:] == ["clear"]:
+            recent = [t for t, _ in gpu_resets_since_boot() if time.time() - t < 120]
+            if recent:
+                # Brake: clearing during a reset loop (05:28–05:29 on Dec 6: a reset every 5 s)
+                # invites the WindowServer freeze that needs a forced restart.
+                sys.exit(f"desk gpu clear: refused, the GPU reset {time.time() - recent[-1]:.0f} s ago "
+                         f"({len(recent)} resets in the last 2 min). Wait until it has been quiet for 2 minutes.")
             GPU_CLEARED.write_text(str(time.time()))
             TAINT.unlink(missing_ok=True)
             print("desk gpu: cleared; GPU-heavy pages may load again (agents reload them with show)")
