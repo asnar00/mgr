@@ -15,16 +15,16 @@ It acts in two cases:
    so it is killed once it has been seen orphaned on two checks in a row.
 
 2. A reset loop. RESETS GPU "progress timeout" resets within WINDOW seconds
-   (a loop resets about every 5 s). desk's tainted-GPU rule already holds every
+   (a loop resets about every 5 s). miso's tainted-GPU rule already holds every
    GPU-heavy page after the first reset; if the resets keep coming, that wasn't
    enough, so every WebKit GPU and WebContent process belonging to iTerm2 is
-   killed. iTerm2's pages then show as crashed until reloaded (`desk` or `show`),
+   killed. iTerm2's pages then show as crashed until reloaded (`miso` or `show`),
    which beats a frozen Mac. Then nothing happens for COOLDOWN seconds.
 
   gpuguard.py            # run (what launchd does)
   gpuguard.py --check    # show what it would do now, and do nothing
 
-Logs to desk/gpuguard.log.
+Logs to miso/gpuguard.log.
 """
 
 import ctypes

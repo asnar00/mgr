@@ -99,7 +99,7 @@ def mac():
     rows.append(["Sleep", "prevented (org.mgr.awake; screen may still sleep)" if awake else "allowed: org.mgr.awake not running"])
     guard = "state = running" in sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.gpuguard"])
     try:
-        last = (Path.home() / "projects/mgr/desk/gpuguard.log").read_text().splitlines()[-1]
+        last = (Path.home() / "projects/mgr/miso/gpuguard.log").read_text().splitlines()[-1]
     except Exception:
         last = ""
     rows.append(["GPU guard", (f"running; last: {last}" if guard else "NOT running (org.mgr.gpuguard)")])
@@ -148,16 +148,16 @@ echo CLAUDES $(pgrep -x claude | wc -l)
         status = "bad" if pct > 95 else "warn" if pct > 85 else "ok"
     rows.append(["Claude processes", vals.get("CLAUDES", "?").strip()])
     return {"title": "Mac mini", "rows": rows, "status": status,
-            "items": [f"desk chat: {c}" for c in chats] or ["no persistent desk chats"]}
+            "items": [f"miso chat: {c}" for c in chats] or ["no persistent miso chats"]}
 
 
-@panel("desk")
-def desk():
-    info = sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.desk-watch"])
+@panel("miso")
+def miso():
+    info = sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.miso-watch"])
     state = re.search(r"^\s*state = (\w+)", info, re.M)
     running = bool(state and state.group(1) == "running")
     try:
-        saved = json.loads((MGR / "desk/state.json").read_text())
+        saved = json.loads((MGR / "miso/state.json").read_text())
     except Exception:
         saved = {}
     local = {p.name for p in (Path.home() / "projects").iterdir() if p.is_dir()}
@@ -165,12 +165,12 @@ def desk():
              "rows": [[name, "this Mac" if name in local else "mini",
                        " · ".join(panes[k] for k in sorted(panes, key=int))]
                       for name, panes in sorted(saved.items())]}
-    log = (MGR / "desk/watch.log")
+    log = (MGR / "miso/watch.log")
     last = log.read_text().strip().splitlines()[-1] if log.exists() else ""
-    return {"title": "Desk", "status": "ok" if running else "bad",
+    return {"title": "Miso", "status": "ok" if running else "bad",
             "rows": [["Watcher", "running" if running else "not running"],
                      ["Last log line", last]],
-            "table": table, "note": "desk <project> [url…] opens or switches to a chat"}
+            "table": table, "note": "miso <project> [url…] opens or switches to a chat"}
 
 
 @panel("blocker")
@@ -245,7 +245,7 @@ def restart():
     return {"title": "Last restart", "status": "warn" if head.startswith("abnormal") else "ok",
             "markdown": "\n".join(lines[2:]), "rows": [["When", head.partition(": ")[2] or head],
                                                        ["Boot agent", last]],
-            "note": "Written at login by `restart/diagnose.py`; the desk is restored and each local chat asked to restart its servers."}
+            "note": "Written at login by `restart/diagnose.py`; the miso is restored and each local chat asked to restart its servers."}
 
 
 @panel("wibni")
@@ -288,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/status":
             body, ctype = json.dumps(status()).encode(), "application/json"
         elif self.path.startswith("/paused"):
-            # desk loads this into a paused chat's browser pane (stops heavy WebGPU pages),
+            # miso loads this into a paused chat's browser pane (stops heavy WebGPU pages),
             # and, with ?held=URL, into GPU-heavy panes it didn't reload after a restart
             from html import escape
             from urllib.parse import parse_qs, urlparse

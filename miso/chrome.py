@@ -1,5 +1,5 @@
-"""Chrome windows for desk chats: one window per chat, docked to the right of
-the iTerm2 desk window. Switching chat tabs raises that chat's window without
+"""Chrome windows for miso chats: one window per chat, docked to the right of
+the iTerm2 miso window. Switching chat tabs raises that chat's window without
 taking keyboard focus from iTerm2. Driven with AppleScript (osascript)."""
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 IDS = HERE / "chrome.json"  # {chat name: Chrome window id}
-CHAT_FRACTION = 0.25        # the iTerm2 desk window gets the left quarter
+CHAT_FRACTION = 0.25        # the iTerm2 miso window gets the left quarter
 
 
 def log(*a):
@@ -43,7 +43,7 @@ def workspace():
 
 
 def iterm_frame():
-    """(x, y, w, h) for the iTerm2 desk window, Cocoa coordinates."""
+    """(x, y, w, h) for the iTerm2 miso window, Cocoa coordinates."""
     x, y, w, h, _ = workspace()
     return x, y, int(w * CHAT_FRACTION), h
 

@@ -1,42 +1,42 @@
-"""desk — an iTerm2 layout for agent chats: chat on the left, web pages on the right.
+"""miso — an iTerm2 layout for agent chats: chat on the left, web pages on the right.
 
-  desk
-      Restore the desk as it was: every chat that was open, in order, with
+  miso
+      Restore the miso as it was: every chat that was open, in order, with
       its pages, the same tab selected, and the window size and dividers
       where they were. The watcher saves the layout as
       it changes (closing the whole window keeps the last layout). Local
       chats resume their last conversation (claude --continue); mini chats
       reattach to their running dtach session.
-  desk <project> [URL ...] [--chrome]
+  miso <project> [URL ...] [--chrome]
       Switch to the chat tab for <project>, or open one: the chat in the left
       quarter, one iTerm2 (WebKit) browser pane per URL on the right
       (stacked). --chrome gives the chat a docked Chrome window instead (the
-      desk window then shrinks to the left quarter of the screen). If
+      miso window then shrinks to the left quarter of the screen). If
       ~/projects/<project> exists on this Mac the chat runs here; otherwise it
       runs on the mac mini (~/projects/<project> or ~/<project> there) in a
       persistent dtach session that survives SSH drops and sleep. Either way
       it runs `claude install` and then `claude --dangerously-skip-permissions`.
-  desk adopt <name> [URL ...]
-      Turn the tab you run it in into the desk chat <name> (e.g. a claude
-      session that's already running), and move it into the desk window.
-  desk gather
-      Bring desk tabs that were dragged out into their own windows back into
-      the desk window, in their saved order.
-  desk status [chat]
+  miso adopt <name> [URL ...]
+      Turn the tab you run it in into the miso chat <name> (e.g. a claude
+      session that's already running), and move it into the miso window.
+  miso gather
+      Bring miso tabs that were dragged out into their own windows back into
+      the miso window, in their saved order.
+  miso status [chat]
       What each of the chat's browser panes holds now, as JSON: address, title,
       how long it has been loaded, whether the page answers (no answer in 5 s:
-      crashed or hung), and the last load desk made. Every load is also logged
-      to desk/nav.log.
-  desk close <chat> <n>
+      crashed or hung), and the last load miso made. Every load is also logged
+      to miso/nav.log.
+  miso close <chat> <n>
       Close the chat's browser pane n (2 or more) for good and forget its page.
-  desk full <chat> / desk unfull <chat>
+  miso full <chat> / miso unfull <chat>
       Pane 1 fills the screen (window fullscreen, chat column shrunk to 2), and back.
-  desk gpu [clear]
-      After a GPU "progress timeout" reset this boot, desk holds every GPU-heavy
+  miso gpu [clear]
+      After a GPU "progress timeout" reset this boot, miso holds every GPU-heavy
       page and refuses to load one until the next boot: a fresh WebGPU page soon
-      after such a reset froze the Mac. `desk gpu` shows the state; `clear`
+      after such a reset froze the Mac. `miso gpu` shows the state; `clear`
       lifts it (at your own risk).
-  desk heavy <chat> on|off
+  miso heavy <chat> on|off
       Pages keep running while their tab is hidden, but at most one GPU-heavy
       chat's pages are live at a time (two WebGPU pages running at once can
       hang the GPU and freeze the Mac). A GPU-heavy chat takes the GPU when
@@ -44,14 +44,14 @@
       paused, and reloads when you switch to it. A `show` into a hidden chat
       while another GPU-heavy chat is in view waits until you leave that tab.
       Every chat counts as GPU-heavy unless exempted: `off` exempts one, `on`
-      removes the exemption. (`desk pause` is the old name.)
-  desk migrate webkit|chrome
-      Switch every open desk chat to iTerm2 browser panes or Chrome windows.
-  desk watch
+      removes the exemption. (`miso pause` is the old name.)
+  miso migrate webkit|chrome
+      Switch every open miso chat to iTerm2 browser panes or Chrome windows.
+  miso watch
       Run the watcher in the foreground. It makes `show <url>` work: when a
       session sets the user variable `deskshow`, the URL is loaded into that
       chat's Chrome tab (or browser pane). It also raises a chat's Chrome
-      window when you switch to its tab. `desk <project>` starts the watcher if needed.
+      window when you switch to its tab. `miso <project>` starts the watcher if needed.
 
 Each chat is one tab, so switching tabs switches chats and keeps each one
 where you left it.
@@ -74,16 +74,17 @@ import iterm2
 import chrome
 
 HERE = Path(__file__).resolve().parent
-BROWSER_PROFILE = "Desk Browser"
+BROWSER_PROFILE = "Desk Browser"  # the iTerm2 profile's name, from before the rename
+WINDOW_TITLE = "miso \u1566(\u30c4)\u1564"  # miso, then the nøøb logo ᕦ(ツ)ᕤ
 CHAT_FRACTION = 0.25
 PIDFILE = HERE / ".watch.pid"
 LOGFILE = HERE / "watch.log"
 MINI = Path.home() / ".local/bin/mini"
 LOCKFILE = HERE / ".watch.lock"
-LAUNCH_LABEL = "org.mgr.desk-watch"
+LAUNCH_LABEL = "org.mgr.miso-watch"
 LAUNCH_PLIST = Path.home() / "Library/LaunchAgents" / f"{LAUNCH_LABEL}.plist"
 STATE = HERE / "state.json"  # {chat name: {pane number: last url}}
-RESTORING = HERE / ".restoring"  # present while `desk` restores; the watcher then doesn't save geometry
+RESTORING = HERE / ".restoring"  # present while `miso` restores; the watcher then doesn't save geometry
 SETTINGS = HERE / "settings.json"  # {"keep_live": [chats that aren't GPU-heavy]}
 SESSION = HERE / "session.json"  # chats in tab order, selected chat, window frame, chat widths
 
@@ -126,7 +127,7 @@ async def var(session, name):
         return None
 
 
-FULL = HERE / ".full"  # a chat is in `desk full`: don't save its fullscreen geometry
+FULL = HERE / ".full"  # a chat is in `miso full`: don't save its fullscreen geometry
 
 
 def restoring():
@@ -138,7 +139,7 @@ def restoring():
 
 
 async def desk_layout(app):
-    """(chat names in tab order, selected chat name) for the desk window."""
+    """(chat names in tab order, selected chat name) for the miso window."""
     for w in app.terminal_windows:
         names, selected = [], None
         for t in w.tabs:
@@ -155,7 +156,7 @@ async def desk_layout(app):
 
 async def desk_geometry(app):
     """Window frame, fullscreen flag, and each chat's width in columns (where
-    the divider is), for the desk window."""
+    the divider is), for the miso window."""
     found = await find_chat(app)
     if not found:
         return None
@@ -172,16 +173,16 @@ async def desk_geometry(app):
 
 
 def save_session(names, selected, geometry=None):
-    # Never save an empty desk: closing the window should leave the last
-    # layout in place for `desk` to restore.
+    # Never save an empty miso: closing the window should leave the last
+    # layout in place for `miso` to restore.
     if not names:
         return
     old = load_session()
     data = {"chats": names, "selected": selected}
     if restoring():
-        return  # a restore is building the desk; its sizes are temporary
+        return  # a restore is building the miso; its sizes are temporary
     if FULL.exists():
-        geometry = None  # `desk full`: keep the chat order, not the fullscreen sizes
+        geometry = None  # `miso full`: keep the chat order, not the fullscreen sizes
     if geometry:
         # Keep widths of chats that are open but momentarily unmeasured.
         geometry["widths"] = {**{k: v for k, v in old.get("widths", {}).items() if k in names},
@@ -215,7 +216,7 @@ def keep_live():
 
 
 def gpu_heavy(name):
-    """Every desk chat counts as GPU-heavy unless exempted: at most one
+    """Every miso chat counts as GPU-heavy unless exempted: at most one
     GPU-heavy chat's pages run at a time. Two WebGPU pages running at once hung
     the GPU and froze the Mac (2026-12-03), so heavy is the default: new
     projects are covered without anyone remembering to turn it on."""
@@ -235,7 +236,7 @@ def log(*a):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, file=sys.stderr, flush=True)
 
 
-NAVLOG = HERE / "nav.log"  # one JSON line per page a desk pane is told to load
+NAVLOG = HERE / "nav.log"  # one JSON line per page a miso pane is told to load
 
 
 def log_nav(chat, pane, url, via):
@@ -247,7 +248,7 @@ def log_nav(chat, pane, url, via):
 # ---------- layout helpers ----------
 
 async def browser_panes(tab):
-    """Browser sessions in a tab, ordered by their desk pane number."""
+    """Browser sessions in a tab, ordered by their miso pane number."""
     panes = []
     for s in tab.sessions:
         n = await s.async_get_variable("user.deskpane")
@@ -307,7 +308,7 @@ async def browser_of(session):
 
 
 async def dock(window):
-    """Put the desk window in the left quarter of the screen, beside the Chrome windows."""
+    """Put the miso window in the left quarter of the screen, beside the Chrome windows."""
     x, y, w, h = await asyncio.to_thread(chrome.iterm_frame)
     if await window.async_get_fullscreen():
         await window.async_set_fullscreen(False)
@@ -324,7 +325,7 @@ async def chrome_front(name, urls=()):
     return wid
 
 
-# ---------- desk <project> ----------
+# ---------- miso <project> ----------
 
 CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
               " || claude --dangerously-skip-permissions; exec zsh -l")
@@ -332,7 +333,7 @@ CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
 
 PROMPTS = HERE / "prompts"  # one-shot prompts, read (and deleted) by claude-start
 PROMPTS_READY = HERE.parent / "restart/prompts.ready"  # touched once this boot's prompts are written
-BOOT_HOLD = False  # set by `desk --boot`: don't reload GPU-heavy pages after a restart
+BOOT_HOLD = False  # set by `miso --boot`: don't reload GPU-heavy pages after a restart
 
 
 def boot_time():
@@ -364,7 +365,7 @@ def prompts_written():
 
 def write_prompts():
     """After a restart: leave each local chat a one-shot prompt (picked up by
-    claude-start, whether desk or iTerm2's own window restore starts the tab)."""
+    claude-start, whether miso or iTerm2's own window restore starts the tab)."""
     report = HERE.parent / "restart/report.md"
     first = report.read_text().splitlines()[0] if report.exists() else ""
     why = " unexpectedly (a crash or forced restart)" if first.startswith("abnormal") else " (a normal restart)"
@@ -411,7 +412,7 @@ _js_ok = {"at": 0, "hosts": set()}
 
 def js_allowed_hosts():
     """Hosts whose pages iTerm2 lets scripts read without asking (Ash answered
-    "always allow"). Desk runs JavaScript only in those pages: anywhere else
+    "always allow"). Miso runs JavaScript only in those pages: anywhere else
     iTerm2 would put up a permission dialog, which blocks unattended recovery."""
     if time.time() - _js_ok["at"] > 60:
         import plistlib
@@ -449,11 +450,11 @@ def held_page(url, why=""):
 # ---------- tainted GPU ----------
 # After a GPU "progress timeout" reset the Mac may survive, but a fresh WebGPU
 # page minutes later froze WindowServer (2026-12-06 04:38 -> 04:41). So once a
-# reset has happened this boot, desk holds every GPU-heavy page and refuses to
-# load one until the next boot, or `desk gpu clear`.
+# reset has happened this boot, miso holds every GPU-heavy page and refuses to
+# load one until the next boot, or `miso gpu clear`.
 
 TAINT = HERE / "gpu-tainted"         # {"since": ..., "report": ...} while tainted
-GPU_CLEARED = HERE / ".gpu-cleared"  # epoch of the last `desk gpu clear`
+GPU_CLEARED = HERE / ".gpu-cleared"  # epoch of the last `miso gpu clear`
 REPORT_DIRS = [Path("/Library/Logs/DiagnosticReports"), Path("/Library/Logs/DiagnosticReports/Retired")]
 
 
@@ -487,11 +488,11 @@ def gpu_taint():
     TAINT.write_text(json.dumps(info))
     return info
 
-BOOT_PROMPT = ("[desk, automatic] The Mac just restarted{why}, and desk reopened this chat. "
+BOOT_PROMPT = ("[miso, automatic] The Mac just restarted{why}, and miso reopened this chat. "
                "If this project had servers or other background processes running before (dev servers, "
                "watchers, test runners left going), start them again now, the same way as before. "
                "Don't start anything that wasn't running. Then say in one line what you restarted, or that nothing needed it.{held}")
-HOOK_PROMPT = ("[desk, automatic] The Mac just restarted{why}, and desk reopened this chat. "
+HOOK_PROMPT = ("[miso, automatic] The Mac just restarted{why}, and miso reopened this chat. "
                "This project's boot hook (.mgr/onboot) has already run to bring its servers back; its output is in "
                ".mgr/onboot.log. Check that everything it should have started is up and working, fix anything that isn't, "
                "then say in one line what state things are in.{held}")
@@ -511,7 +512,7 @@ def chat_command(args):
 
 
 async def find_chat(app, name=None):
-    """(window, tab, session) of the desk chat called name, or any desk chat if name is None."""
+    """(window, tab, session) of the miso chat called name, or any miso chat if name is None."""
     for w in app.terminal_windows:
         for t in w.tabs:
             for s in t.sessions:
@@ -547,7 +548,7 @@ async def cmd_open(connection, args):
     other = await find_chat(app)
     if other is None:
         window = await iterm2.Window.async_create(connection, command=chat_command(args))
-        await window.async_set_title("desk")
+        await window.async_set_title(WINDOW_TITLE)
         x, y, w, h = load_session().get("frame") or (await asyncio.to_thread(chrome.workspace))[:4]
         await window.async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(int(w), int(h))))
         await asyncio.sleep(0.5)
@@ -580,7 +581,7 @@ async def cmd_open(connection, args):
         await add_browser(chat, tab, shown)
         if shown:
             log_nav(args.name, len(await browser_panes(tab)), shown, "boot-hold" if hold else "restore")
-    if other:  # match the chats already in the desk window
+    if other:  # match the chats already in the miso window
         await set_divider(chat, tab, other[2].grid_size.width)
     else:
         await size_chat(chat, tab, total_cols)
@@ -588,18 +589,18 @@ async def cmd_open(connection, args):
 
 
 def chat_args(name):
-    """The arguments `desk <name>` would get, for opening a chat by name."""
+    """The arguments `miso <name>` would get, for opening a chat by name."""
     local = Path.home() / "projects" / name
     return argparse.Namespace(name=name, urls=[], chrome=False, cmd_override=None,
                               local_dir=local if local.is_dir() else None)
 
 
 async def cmd_restore(connection):
-    """`desk` with no project: reopen the saved desk — every chat, in order,
+    """`miso` with no project: reopen the saved miso — every chat, in order,
     with its pages — and select the tab that was selected."""
     session = load_session()
     if not session["chats"]:
-        sys.exit("nothing saved yet: open chats with `desk <project>`")
+        sys.exit("nothing saved yet: open chats with `miso <project>`")
     RESTORING.touch()
     try:
         await restore(connection, session)
@@ -624,7 +625,7 @@ async def restore(connection, session):
     if found and session.get("frame"):
         x, y, w, h = session["frame"]
         await found[0].async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(w, h)))
-        await found[0].async_set_title("desk")
+        await found[0].async_set_title(WINDOW_TITLE)
         await asyncio.sleep(1)
         await app.async_refresh()
     # Put each divider back. iTerm2 only lays out the visible tab reliably, so
@@ -661,8 +662,8 @@ async def restore(connection, session):
 
 
 async def cmd_gather(connection):
-    """Pull desk tabs that were dragged out into their own windows back into the
-    main desk window (the one with most chats), in saved order."""
+    """Pull miso tabs that were dragged out into their own windows back into the
+    main miso window (the one with most chats), in saved order."""
     app = await iterm2.async_get_app(connection)
     wins = []
     for w in app.terminal_windows:
@@ -670,11 +671,11 @@ async def cmd_gather(connection):
         if chats:
             wins.append((w, chats))
     if not wins:
-        sys.exit("desk gather: no desk window open (run `desk` to restore it)")
+        sys.exit("miso gather: no miso window open (run `miso` to restore it)")
     main, _ = max(wins, key=lambda x: len(x[1]))
     strays = [t for w, chats in wins if w is not main for t in chats]
     if not strays:
-        print("desk gather: every chat is already in the desk window")
+        print("miso gather: every chat is already in the miso window")
         return
     order = (load_session() or {}).get("chats", [])
     names = {}
@@ -685,17 +686,17 @@ async def cmd_gather(connection):
     await main.async_set_tabs(tabs)
     await strays[0].async_select()
     await main.async_activate()
-    print("desk gather: brought back " + ", ".join(names[t.tab_id] for t in strays))
+    print("miso gather: brought back " + ", ".join(names[t.tab_id] for t in strays))
 
 
 async def cmd_status(connection, name):
-    """`desk status [chat]`: what each of a chat's browser panes holds right now,
+    """`miso status [chat]`: what each of a chat's browser panes holds right now,
     as JSON. Asks each page for its address; a page that doesn't answer within
     5 s is reported as not responding (crashed, or hung on a frame)."""
     app = await iterm2.async_get_app(connection)
     found = await find_chat(app, name)
     if not found:
-        sys.exit(f"desk status: no chat {name!r} open")
+        sys.exit(f"miso status: no chat {name!r} open")
     _w, tab, chat = found
     name = await var(chat, "user.deskchat")
     last = {}
@@ -729,15 +730,15 @@ async def cmd_status(connection, name):
 
 
 async def cmd_close_pane(connection, name, number):
-    """`desk close <chat> <n>`: close browser pane n (2 or more) for good, and forget its page."""
+    """`miso close <chat> <n>`: close browser pane n (2 or more) for good, and forget its page."""
     app = await iterm2.async_get_app(connection)
     found = await find_chat(app, name)
     if not found:
-        sys.exit(f"desk close: no chat {name!r} open")
+        sys.exit(f"miso close: no chat {name!r} open")
     _w, tab, _chat = found
     panes = await browser_panes(tab)
     if not 2 <= number <= len(panes):
-        sys.exit(f"desk close: {name} has panes 1–{len(panes)}; pane 1 stays (use `show blank` to empty it)")
+        sys.exit(f"miso close: {name} has panes 1–{len(panes)}; pane 1 stays (use `show blank` to empty it)")
     await panes[number - 1].async_close(force=True)
     state = load_state()
     old = state.get(name, {})
@@ -747,23 +748,23 @@ async def cmd_close_pane(connection, name, number):
     for i, pane in enumerate(await browser_panes(tab), 1):  # renumber the panes after it
         await pane.async_set_variable("user.deskpane", str(i))
     log(f"{name}: closed pane {number}")
-    print(f"desk close: closed {name} pane {number}")
+    print(f"miso close: closed {name} pane {number}")
 
 
 async def cmd_full(connection, name, on):
-    """`desk full <chat>`: pane 1 fills the screen (window fullscreen, pane maximized);
-    `desk unfull <chat>` puts it back."""
+    """`miso full <chat>`: pane 1 fills the screen (window fullscreen, pane maximized);
+    `miso unfull <chat>` puts it back."""
     app = await iterm2.async_get_app(connection)
     found = await find_chat(app, name)
     if not found:
-        sys.exit(f"desk full: no chat {name!r} open")
+        sys.exit(f"miso full: no chat {name!r} open")
     window, tab, chat = found
     panes = await browser_panes(tab)
     if not panes:
-        sys.exit(f"desk full: {name} has no browser pane")
+        sys.exit(f"miso full: {name} has no browser pane")
     state = await var(chat, "user.deskfull")  # JSON {cols, fullscreen, frame} while full
     if on == bool(state):
-        print(f"desk: {name} is already {'full' if on else 'normal'}")
+        print(f"miso: {name} is already {'full' if on else 'normal'}")
         return
     await chat.async_activate(select_tab=True, order_window_front=True)
     if on:
@@ -774,7 +775,7 @@ async def cmd_full(connection, name, on):
         await chat.async_set_variable("user.deskfull", json.dumps(
             {"cols": chat.grid_size.width, "fullscreen": was,
              "frame": [f.origin.x, f.origin.y, f.size.width, f.size.height]}))
-        FULL.touch()  # keep the watcher from saving the fullscreen geometry as the desk's
+        FULL.touch()  # keep the watcher from saving the fullscreen geometry as the miso's
         if not was:
             await window.async_set_fullscreen(True)
             await asyncio.sleep(1.5)
@@ -798,23 +799,23 @@ async def cmd_full(connection, name, on):
         await chat.async_set_variable("user.deskfull", "")
         RESTORING.unlink(missing_ok=True)
     log(f"{name}: {'full' if on else 'unfull'}")
-    print(f"desk: {name} pane 1 {'fills the screen' if on else 'back to normal'}")
+    print(f"miso: {name} pane 1 {'fills the screen' if on else 'back to normal'}")
 
 
 async def cmd_adopt(connection, name, urls):
-    """Turn the tab this command runs in into the desk chat <name>: add browser
-    panes, size the chat, and move the tab into the desk window."""
+    """Turn the tab this command runs in into the miso chat <name>: add browser
+    panes, size the chat, and move the tab into the miso window."""
     session_id = os.environ.get("ITERM_SESSION_ID", "").split(":")[-1]
     app = await iterm2.async_get_app(connection)
     chat = app.get_session_by_id(session_id)
     if chat is None:
-        sys.exit("desk adopt: run this inside an iTerm2 session")
+        sys.exit("miso adopt: run this inside an iTerm2 session")
     window, tab = app.get_window_and_tab_for_session(chat)
     found = await find_chat(app, name)
     if found and found[2] is not chat:
-        sys.exit(f"desk adopt: a chat called {name} is already open")
+        sys.exit(f"miso adopt: a chat called {name} is already open")
     other = await find_chat(app)
-    if other and other[0] is not window:  # join the desk window first
+    if other and other[0] is not window:  # join the miso window first
         dest = other[0]
         await dest.async_set_tabs(list(dest.tabs) + [tab])
         await asyncio.sleep(0.5)
@@ -832,7 +833,7 @@ async def cmd_adopt(connection, name, urls):
         await add_browser(chat, tab, url)
     if other and other[2] is not chat:
         # A moved tab still reports its old window's size, so copy the width
-        # of a chat already in the desk window instead.
+        # of a chat already in the miso window instead.
         await set_divider(chat, tab, other[2].grid_size.width)
     else:
         await size_chat(chat, tab, total_cols)
@@ -840,7 +841,7 @@ async def cmd_adopt(connection, name, urls):
 
 
 async def cmd_migrate(connection, target):
-    """Switch every open desk chat to target: 'webkit' (iTerm2 browser panes
+    """Switch every open miso chat to target: 'webkit' (iTerm2 browser panes
     in the tab) or 'chrome' (a docked Chrome window per chat)."""
     app = await iterm2.async_get_app(connection)
     # Clicked links: iTerm2's own browser for webkit, the default browser for chrome.
@@ -866,13 +867,13 @@ async def cmd_migrate(connection, target):
                 await asyncio.to_thread(chrome.close_window, name)
             print(f"{name}: now {target}")
     if desk_window is None:
-        sys.exit("no desk chats open")
+        sys.exit("no miso chats open")
     if target == "chrome":
         await dock(desk_window)
         if current:
             await chrome_front(current)
         return
-    # webkit: give the desk window the whole screen back, then add the panes.
+    # webkit: give the miso window the whole screen back, then add the panes.
     x, y, w, h, _ = await asyncio.to_thread(chrome.workspace)
     await desk_window.async_set_frame(iterm2.Frame(iterm2.Point(x, y), iterm2.Size(int(w), int(h))))
     await asyncio.sleep(0.5)
@@ -891,7 +892,7 @@ def normalize(url):
     return url if "://" in url else "https://" + url
 
 
-# ---------- desk watch ----------
+# ---------- miso watch ----------
 
 async def handle_show(app, session_id, value):
     try:
@@ -924,7 +925,7 @@ async def handle_show(app, session_id, value):
         url = BLANK + "?blank=1"  # iTerm2 refuses about:blank; this page runs nothing
     taint = gpu_taint() if gpu_heavy(name) and not url.startswith(BLANK) else None
     if taint:
-        why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or desk gpu clear)"
+        why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or miso gpu clear)"
         log(f"{name}: pane {pane} <- {url} REFUSED ({why})")
         log_nav(name, pane, url, "show-refused-gpu-tainted")
         remember(name, pane, url)
@@ -1002,7 +1003,7 @@ _capturing = set()
 
 
 async def capture_url(app, pane):
-    """Save the page a desk browser pane is showing. iTerm2 only exposes the
+    """Save the page a miso browser pane is showing. iTerm2 only exposes the
     hostname, so read location.href with JavaScript; iTerm2 asks once per site
     before allowing that."""
     if pane.session_id in _capturing:
@@ -1011,7 +1012,7 @@ async def capture_url(app, pane):
     try:
         number = await pane.async_get_variable("user.deskpane")
         if not number or not await pane.async_get_variable("hostname"):
-            return  # not a desk pane, or not showing a web page
+            return  # not a miso pane, or not showing a web page
         _w, tab = app.get_window_and_tab_for_session(pane)
         chat = await desk_chat_session(tab) if tab else None
         name = await chat.async_get_variable("user.deskchat") if chat else None
@@ -1031,8 +1032,8 @@ async def capture_url(app, pane):
 
 
 async def watch_pane(connection, app, session_id):
-    """Save a desk browser pane's page whenever its title or host changes."""
-    await asyncio.sleep(2)  # desk sets user.deskpane just after creating the pane
+    """Save a miso browser pane's page whenever its title or host changes."""
+    await asyncio.sleep(2)  # miso sets user.deskpane just after creating the pane
     pane = app.get_session_by_id(session_id)
     if pane is None or not await pane.async_get_variable("user.deskpane"):
         return
@@ -1097,7 +1098,7 @@ def is_showing(app, tab):
 
 
 async def chat_of(tab):
-    """(chat session, name) of a desk tab, or (None, None)."""
+    """(chat session, name) of a miso tab, or (None, None)."""
     chat = await desk_chat_session(tab)
     return (chat, await var(chat, "user.deskchat")) if chat else (None, None)
 
@@ -1155,7 +1156,7 @@ TEARDOWN_WAIT = 3     # seconds to let a blanked WebGPU page release the GPU bef
 
 
 async def one_gpu_page(app, keep):
-    """At most one GPU-heavy chat's pages alive across the desk: pause every
+    """At most one GPU-heavy chat's pages alive across the miso: pause every
     other one (and give the GPU time to let go) before keep's load. Two WebGPU
     pages at once hung the GPU on Dec 4 and again at 04:38 on Dec 6."""
     _c, by = await chat_of(keep)
@@ -1215,7 +1216,7 @@ async def gpu_in_view(app, other_than):
 
 
 async def adopt_link_tab(app, session_id, last_desk_tab):
-    """A link clicked in a desk chat, or in one of its pages, opens a new browser tab. Pull that page into
+    """A link clicked in a miso chat, or in one of its pages, opens a new browser tab. Pull that page into
     the chat's right-hand pane instead, and close the extra tab."""
     # Act as soon as iTerm2 has put the session in a tab: every moment the new
     # tab is showing is visible as a flash.
@@ -1280,7 +1281,7 @@ async def adopt_link_tab(app, session_id, last_desk_tab):
 
 async def cmd_watch(connection):
     app = await iterm2.async_get_app(connection)
-    last_desk_tab = {}  # window_id -> tab_id of the desk chat tab last selected
+    last_desk_tab = {}  # window_id -> tab_id of the miso chat tab last selected
     previous_tab = {"id": None}  # the tab selected before the current one
 
     async def per_session(session_id):
@@ -1340,7 +1341,7 @@ async def cmd_watch(connection):
                 session_id = await mon.async_get()
                 asyncio.create_task(adopt_link_tab(app, session_id, last_desk_tab))
 
-    # Seed: the currently selected tab in each window, if it's a desk chat.
+    # Seed: the currently selected tab in each window, if it's a miso chat.
     for w in app.terminal_windows:
         if w.current_tab and await desk_chat_session(w.current_tab):
             last_desk_tab[w.window_id] = w.current_tab.tab_id
@@ -1363,7 +1364,7 @@ async def cmd_watch(connection):
         if len(live) > 1:
             keep = next((t for t in live if is_showing(app, t)), live[0])
             asyncio.create_task(one_gpu_page(app, keep))
-    log("desk watcher running")
+    log("miso watcher running")
     asyncio.create_task(track_focus())
     asyncio.create_task(watch_new_sessions())
     asyncio.create_task(track_layout())
@@ -1375,7 +1376,7 @@ async def cmd_watch(connection):
         while True:
             taint = await asyncio.to_thread(gpu_taint)
             if taint and not tainted:
-                why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or desk gpu clear)"
+                why = f"GPU reset at {taint['since']}: no GPU-heavy pages until a reboot (or miso gpu clear)"
                 log(f"GPU TAINTED: {why} ({taint['report']})")
                 for w in app.terminal_windows:
                     for t in w.tabs:
@@ -1441,12 +1442,12 @@ def main():
         return
     if argv[:1] == ["close"]:
         if len(argv) != 3 or not argv[2].isdigit():
-            sys.exit("usage: desk close <chat> <pane-number>")
+            sys.exit("usage: miso close <chat> <pane-number>")
         iterm2.run_until_complete(lambda c: cmd_close_pane(c, argv[1], int(argv[2])))
         return
     if argv[:1] in (["full"], ["unfull"]):
         if len(argv) != 2:
-            sys.exit(f"usage: desk {argv[0]} <chat>")
+            sys.exit(f"usage: miso {argv[0]} <chat>")
         iterm2.run_until_complete(lambda c: cmd_full(c, argv[1], argv[0] == "full"))
         return
     if argv[:1] == ["gpu"]:
@@ -1455,29 +1456,29 @@ def main():
             if recent:
                 # Brake: clearing during a reset loop (05:28–05:29 on Dec 6: a reset every 5 s)
                 # invites the WindowServer freeze that needs a forced restart.
-                sys.exit(f"desk gpu clear: refused, the GPU reset {time.time() - recent[-1]:.0f} s ago "
+                sys.exit(f"miso gpu clear: refused, the GPU reset {time.time() - recent[-1]:.0f} s ago "
                          f"({len(recent)} resets in the last 2 min). Wait until it has been quiet for 2 minutes.")
             GPU_CLEARED.write_text(str(time.time()))
             TAINT.unlink(missing_ok=True)
-            print("desk gpu: cleared; GPU-heavy pages may load again (agents reload them with show)")
+            print("miso gpu: cleared; GPU-heavy pages may load again (agents reload them with show)")
             return
         taint = gpu_taint()
         print(json.dumps({"tainted": bool(taint), **(taint or {})}, indent=2))
         return
     if argv[:1] in (["heavy"], ["pause"]):
         if len(argv) != 3 or argv[2] not in ("on", "off"):
-            sys.exit("usage: desk heavy <chat> on|off   (on, the default: at most one GPU-heavy chat's pages run at a time;\n"
+            sys.exit("usage: miso heavy <chat> on|off   (on, the default: at most one GPU-heavy chat's pages run at a time;\n"
                      "off: the chat's pages do no heavy GPU work and always run)\n"
                      f"not GPU-heavy: {', '.join(sorted(keep_live())) or 'none'}; every other chat is")
         set_pause(argv[1], argv[2] == "on")
         print(f"{argv[1]}: GPU-heavy {argv[2]}; restart the watcher to apply: "
-              "launchctl kickstart -k gui/$(id -u)/org.mgr.desk-watch")
+              "launchctl kickstart -k gui/$(id -u)/org.mgr.miso-watch")
         return
     if argv == ["--write-prompts"]:
         write_prompts()
         return
     if argv == ["--boot"]:
-        # at login (restart/onboot.sh): restore the desk with GPU-heavy pages held;
+        # at login (restart/onboot.sh): restore the miso with GPU-heavy pages held;
         # the chats' boot prompts were written earlier by --write-prompts
         if not prompts_written():
             write_prompts()
@@ -1489,17 +1490,17 @@ def main():
     if argv[:1] == ["migrate"]:
         target = argv[1] if len(argv) > 1 else ""
         if target not in ("webkit", "chrome"):
-            sys.exit("usage: desk migrate webkit|chrome")
+            sys.exit("usage: miso migrate webkit|chrome")
         iterm2.run_until_complete(lambda c: cmd_migrate(c, target))
         return
     if argv[:1] == ["adopt"]:
         if len(argv) < 2:
-            sys.exit("usage: desk adopt <name> [url ...]   (turns this tab into a desk chat)")
+            sys.exit("usage: miso adopt <name> [url ...]   (turns this tab into a miso chat)")
         iterm2.run_until_complete(lambda c: cmd_adopt(c, argv[1], argv[2:]))
         return
-    ap = argparse.ArgumentParser(prog="desk", description=__doc__,
+    ap = argparse.ArgumentParser(prog="miso", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("name", nargs="?", help="project: ~/projects/<name> here, else on the mini (omit to restore the saved desk)")
+    ap.add_argument("name", nargs="?", help="project: ~/projects/<name> here, else on the mini (omit to restore the saved miso)")
     ap.add_argument("urls", nargs="*", help="pages for the right-hand pane(s)")
     ap.add_argument("--chrome", action="store_true",
                     help="use a docked Chrome window instead of iTerm2's built-in (WebKit) panes")

@@ -1,12 +1,12 @@
 #!/bin/sh
-# show <url> [pane] — load <url> in this chat's browser pane (iTerm2 "desk").
+# show <url> [pane] — load <url> in this chat's browser pane (iTerm2 "miso").
 # show blank [pane] — an empty page (stops whatever the pane was running).
-# What a pane holds now: `desk status <chat>` (on the Mac).
+# What a pane holds now: `miso status <chat>` (on the Mac).
 #
 # Works from any process inside an iTerm2 session, including an agent's Bash
 # tool and sessions on the mini over ssh/dtach: it walks up the process tree to
 # find the terminal, then writes an iTerm2 SetUserVar escape sequence to it.
-# The desk watcher (desk.py watch) sees the variable change and loads the URL
+# The miso watcher (miso.py watch) sees the variable change and loads the URL
 # into browser pane number [pane] (default 1) in the same tab, creating it if
 # needed.
 url="$1"; pane="${2:-1}"

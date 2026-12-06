@@ -2,20 +2,20 @@
 __pycache__/
 *.log
 .DS_Store
-# desk runtime state (rewritten by the watcher)
-desk/state.json
-desk/session.json
-desk/chrome.json
-desk/.watch.lock
-desk/.watch.pid
-desk/.restoring
+# miso runtime state (rewritten by the watcher)
+miso/state.json
+miso/session.json
+miso/chrome.json
+miso/.watch.lock
+miso/.watch.pid
+miso/.restoring
 restart/report.md
 restart/history.jsonl
 nav.log
-desk/prompts/
-desk/.held-boot
+miso/prompts/
+miso/.held-boot
 restart/prompts.ready
 restart/.done-boot
-desk/gpu-tainted
-desk/.gpu-cleared
-desk/.full
+miso/gpu-tainted
+miso/.gpu-cleared
+miso/.full

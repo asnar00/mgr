@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>org.mgr.boot</string>
-  <!-- at login: diagnose the restart, open iTerm2, restore the desk -->
+  <!-- at login: diagnose the restart, open iTerm2, restore the miso -->
   <key>ProgramArguments</key><array><string>__HOME__/projects/mgr/restart/onboot.sh</string></array>
   <key>RunAtLoad</key><true/>
   <!-- the project boot hooks start servers that must outlive onboot.sh: without this,

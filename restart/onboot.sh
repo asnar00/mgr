@@ -1,7 +1,7 @@
 #!/bin/zsh -l
 # Run at login by launchd agent org.mgr.boot: work out why the Mac restarted
-# (restart/diagnose.py -> restart/report.md), open iTerm2, and restore the desk
-# with `desk --boot`, which starts each local chat with a prompt to restart its
+# (restart/diagnose.py -> restart/report.md), open iTerm2, and restore the miso
+# with `miso --boot`, which starts each local chat with a prompt to restart its
 # servers (and has mgr explain the restart). Only acts within 15 minutes of
 # boot, so reloading the agent later does nothing; --force overrides.
 cd "${0:A:h}" || exit 1
@@ -13,12 +13,12 @@ fi
 [[ -f .done-boot && $(<.done-boot) == $boot && "$1" != --force ]] && { echo "$(date '+%F %T') already ran for this boot"; exit 0; }
 echo $boot > .done-boot
 echo "$(date '+%F %T') boot: $(/usr/bin/python3 diagnose.py)"
-# Each local chat's one-shot boot prompt, read by desk/claude-start. Written now,
+# Each local chat's one-shot boot prompt, read by miso/claude-start. Written now,
 # because iTerm2 may restore its windows (and start the chats) at any moment.
-~/projects/mgr/desk/desk --write-prompts && echo "$(date '+%F %T') prompts written"
+~/projects/mgr/miso/miso --write-prompts && echo "$(date '+%F %T') prompts written"
 # Per-project boot hooks: ~/projects/<name>/.mgr/onboot (executable) brings that
 # project's servers back, logging to .mgr/onboot.log; an optional .mgr/health
-# (exit 0 = up) is polled for up to 60 s so the desk doesn't load pages first.
+# (exit 0 = up) is polled for up to 60 s so the miso doesn't load pages first.
 hooks=()
 for hook in ~/projects/*/.mgr/onboot(N); do
   [[ -x $hook ]] || continue
@@ -35,8 +35,8 @@ done
 open -ga iTerm
 for i in {1..24}; do  # iTerm2's API takes a while to come up after login
   sleep 5
-  if ~/projects/mgr/desk/desk --boot; then
-    echo "$(date '+%F %T') desk restored"
+  if ~/projects/mgr/miso/miso --boot; then
+    echo "$(date '+%F %T') miso restored"
     sleep 120  # servers started by hooks must still be up a couple of minutes later
     for dir in $hooks; do
       [[ -x $dir/.mgr/health ]] || continue

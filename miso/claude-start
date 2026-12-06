@@ -1,8 +1,8 @@
 #!/bin/zsh -l
-# claude-start — what a local desk chat tab runs, in its project folder.
+# claude-start — what a local miso chat tab runs, in its project folder.
 #
 # Starts claude (continuing the last conversation), with a one-shot prompt if
-# desk left one in desk/prompts/<project> (after a restart). The prompt is never
+# miso left one in miso/prompts/<project> (after a restart). The prompt is never
 # part of the tab's command, so when iTerm2 restores its windows after a
 # restart and reruns the command, no stale prompt is replayed; and changing
 # this script changes every tab without recreating it.
@@ -11,14 +11,14 @@
 # this boot's prompts: then wait (up to 90 s) for restart/prompts.ready to be
 # newer than the boot.
 name=${PWD:t}
-desk=${0:A:h}
-f=$desk/prompts/$name
-ready=$desk/../restart/prompts.ready
+miso=${0:A:h}
+f=$miso/prompts/$name
+ready=$miso/../restart/prompts.ready
 boot=$(/usr/sbin/sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+).*/\1/')
 if (( $(date +%s) - boot < 600 )); then
   for i in {1..90}; do
     [[ -e $ready && $(stat -f %m "$ready") -ge $boot ]] && break
-    (( i == 1 )) && echo "desk: waiting for mgr's boot agent…"
+    (( i == 1 )) && echo "miso: waiting for mgr's boot agent…"
     sleep 1
   done
 fi
