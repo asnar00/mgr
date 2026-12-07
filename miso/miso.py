@@ -26,16 +26,20 @@
       What each of the chat's browser panes holds now, as JSON: address, title,
       how long it has been loaded, whether the page answers (no answer in 5 s:
       crashed or hung), and the last load miso made. Every load is also logged
-      to miso/nav.log.
+      to miso/nav.log. For a project in the native miso app (its daemon answering,
+      or the boot opt-in on), its tabs from the app instead: url, title, loading,
+      selected, and the project's agent status.
   miso close <chat> <n>
       Close the chat's browser pane n (2 or more) for good and forget its page.
   miso full <chat> / miso unfull <chat>
       Pane 1 fills the screen (window fullscreen, chat column shrunk to 2), and back.
-  miso gpu [clear]
+  miso gpu [clear | --json]
       After a GPU "progress timeout" reset this boot, miso holds every GPU-heavy
       page and refuses to load one until the next boot: a fresh WebGPU page soon
       after such a reset froze the Mac. `miso gpu` shows the state; `clear`
-      lifts it (at your own risk).
+      lifts it (at your own risk). `--json` prints it in a fixed shape for other
+      programs (the native app's misod): {"tainted", "reasons", "recoveries",
+      "resets", "since"}.
   miso heavy <chat> on|off
       Pages keep running while their tab is hidden, but at most one GPU-heavy
       chat's pages are live at a time (two WebGPU pages running at once can
@@ -81,6 +85,7 @@ from pathlib import Path
 import iterm2
 
 import chrome
+import newapp  # the native miso app that is replacing this layout (see newapp.py)
 
 HERE = Path(__file__).resolve().parent
 BROWSER_PROFILE = "Desk Browser"  # the iTerm2 profile's name, from before the rename
@@ -379,15 +384,31 @@ def write_prompts():
     first = report.read_text().splitlines()[0] if report.exists() else ""
     why = " unexpectedly (a crash or forced restart)" if first.startswith("abnormal") else " (a normal restart)"
     PROMPTS.mkdir(exist_ok=True)
-    for name in load_session()["chats"]:
-        project = Path.home() / "projects" / name
-        if not project.is_dir():
-            continue
+    def prompt(name, project, heavy):
         held = (" Your browser pane was NOT reloaded (GPU-heavy pages can crash the Mac again): it shows a "
                 "marker page or nothing. Load the page yourself with `show <url>` once it's safe."
-                if gpu_heavy(name) else "")
-        prompt = (HOOK_PROMPT if (project / ".mgr/onboot").exists() else BOOT_PROMPT).format(why=why, held=held)
-        (PROMPTS / name).write_text(prompt + (MGR_PROMPT if name == "mgr" else ""))
+                if heavy else "")
+        text = (HOOK_PROMPT if (project / ".mgr/onboot").exists() else BOOT_PROMPT).format(why=why, held=held)
+        return text + (MGR_PROMPT if name == "mgr" else "")
+    # Projects that have moved to the native app (boot opt-in on, and in its
+    # state) get theirs in $MISO_HOME/prompts/<name> for misod to type into the
+    # project's terminal, not here (see newapp.py).
+    moved = newapp.projects() if newapp.boot_enabled() else {}
+    for name in load_session()["chats"]:
+        project = Path.home() / "projects" / name
+        if name in moved or not project.is_dir():
+            continue
+        (PROMPTS / name).write_text(prompt(name, project, gpu_heavy(name)))
+    if moved:
+        d = newapp.prompts_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        for name, p in moved.items():
+            project = Path(p.get("path") or Path.home() / "projects" / name)
+            if p.get("host") or not project.is_dir():
+                continue  # remote projects: no restart prompt (as with mini chats)
+            heavy = p["heavy"] if isinstance(p.get("heavy"), bool) else gpu_heavy(name)
+            (d / name).write_text(prompt(name, project, heavy))
+        (d / "ready").touch()
     PROMPTS_READY.touch()
 
 
@@ -544,6 +565,22 @@ def gpu_taint():
     TAINT.write_text(json.dumps(info))
     return info
 
+def gpu_json():
+    """`miso gpu --json`: the taint in a fixed shape for other programs (the
+    native app's misod reads it): tainted, reasons (one line per cause),
+    recoveries (driver GPU recoveries since boot or the last clear), resets
+    (progress-timeout reset reports, likewise), since (when it started, or null)."""
+    taint = gpu_taint()
+    resets = gpu_resets_since_boot()
+    recovered, _st = recovery_state()
+    reasons = [f"GPU progress-timeout reset at {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))} ({path})"
+               for t, path in resets]
+    if recovered > 0:
+        reasons.append(f"{recovered} GPU driver recover{'y' if recovered == 1 else 'ies'} (IOAccelerator recoveryCount)")
+    return {"tainted": bool(taint), "reasons": reasons, "recoveries": max(recovered, 0),
+            "resets": len(resets), "since": taint["since"] if taint else None}
+
+
 BOOT_PROMPT = ("[miso, automatic] The Mac just restarted{why}, and miso reopened this chat. "
                "If this project had servers or other background processes running before (dev servers, "
                "watchers, test runners left going), start them again now, the same way as before. "
@@ -657,11 +694,29 @@ async def cmd_restore(connection):
     session = load_session()
     if not session["chats"]:
         sys.exit("nothing saved yet: open chats with `miso <project>`")
+    session = skip_moved(session)
+    if not session["chats"]:
+        print("miso: every saved chat is in the native miso app; nothing to restore in iTerm2")
+        return
     RESTORING.touch()
     try:
         await restore(connection, session)
     finally:
         FULL.unlink(missing_ok=True)
+
+
+def skip_moved(session):
+    """The session without the chats that have moved to the native app (boot
+    opt-in on and the project in the app's state): the app restores those, and
+    a project must not run in both. Only this restore's copy changes."""
+    moved = [n for n in session["chats"] if newapp.moved(n)]
+    if moved:
+        log(f"restore: skipping {', '.join(moved)} (in the native miso app)")
+        session = {**session, "chats": [n for n in session["chats"] if n not in moved],
+                   "widths": {k: v for k, v in session.get("widths", {}).items() if k not in moved}}
+        if session.get("selected") in moved:
+            session["selected"] = session["chats"][0] if session["chats"] else None
+    return session
 
 
 async def restore(connection, session):
@@ -1641,6 +1696,10 @@ def main():
         iterm2.run_until_complete(cmd_gather)
         return
     if argv[:1] == ["status"] and len(argv) <= 2:
+        name = argv[1] if len(argv) > 1 else os.environ.get("MISO_PROJECT")
+        if name and newapp.has(name) and (newapp.boot_enabled() or newapp.health()):
+            print(json.dumps(newapp.status(name), indent=2))
+            return
         iterm2.run_until_complete(lambda c: cmd_status(c, argv[1] if len(argv) > 1 else None))
         return
     if argv[:1] == ["close"]:
@@ -1670,6 +1729,9 @@ def main():
             RECOVERIES.write_text(json.dumps(st))
             TAINT.unlink(missing_ok=True)
             print("miso gpu: cleared; GPU-heavy pages may load again (agents reload them with show)")
+            return
+        if argv[1:] == ["--json"]:
+            print(json.dumps(gpu_json()))
             return
         taint = gpu_taint()
         print(json.dumps({"tainted": bool(taint), **(taint or {})}, indent=2))

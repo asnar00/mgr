@@ -12,9 +12,34 @@
 # The miso watcher (miso.py watch) sees the variable change and loads the URL
 # into browser pane number [pane] (default 1) in the same tab, creating it if
 # needed.
+#
+# In the native miso app (~/projects/miso) instead: if this is one of its
+# terminals (MISO_API set) or the project is in its state, and its daemon
+# misod answers, the page goes there (miso/newapp.py does it): `show <url>`
+# loads the project's selected tab (opening one if it has none), `show <url> N`
+# its Nth tab (opened and selected if it has fewer), `show --runner <url>` a
+# runner tab of its own (the app keeps hidden pages drawing). The project is
+# MISO_PROJECT, else the folder under ~/projects of the git top level (or cwd).
 if [ "$1" = "--runner" ]; then url="$2"; pane=runner; else url="$1"; pane="${2:-1}"; fi
 if [ -z "$url" ]; then echo "usage: show <url> [pane-number] | show --runner <url>" >&2; exit 2; fi
 case "$url" in blank|about:blank) url="about:blank" ;; *://*) ;; *) url="https://$url" ;; esac  # blank: a page that runs nothing
+
+project="$MISO_PROJECT"
+if [ -z "$project" ]; then
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || top="$PWD"
+  case "$top/" in "$HOME/projects/"?*) rest="${top#"$HOME/projects/"}"; project="${rest%%/*}" ;; esac
+fi
+state="${MISO_STATE:-${MISO_HOME:-$HOME/.miso}/state.json}"
+if [ -n "$MISO_API" ] || { [ -n "$project" ] && [ -f "$state" ] && grep -q "\"name\": *\"$project\"" "$state"; }; then
+  api="${MISO_API:-http://127.0.0.1:${MISO_PORT:-8720}}"
+  if curl -s -m 1 "$api/health" 2>/dev/null | grep -q '"ok": *true'; then
+    [ -n "$project" ] || { echo "show: in miso but no project (set MISO_PROJECT)" >&2; exit 1; }
+    case "$pane" in runner|[1-9]|[1-9][0-9]) ;; *) echo "usage: show <url> [tab-number] | show --runner <url>" >&2; exit 2 ;; esac
+    exec /usr/bin/python3 "$(dirname "$(readlink -f "$0")")/newapp.py" show "$project" "$pane" "$url"
+  elif [ -n "$MISO_PROJECT" ]; then
+    echo "show: miso's daemon (misod) is not answering at $api" >&2; exit 1
+  fi
+fi
 
 pid=$$; tty=""
 while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do

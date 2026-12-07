@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +25,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MGR = HERE.parent
-PORT = 8700
+PORT = int(os.environ.get("MGR_DASH_PORT") or 8700)  # another port only to try a copy
+
+sys.path.insert(0, str(MGR / "miso"))
+import newapp  # noqa: E402  (the native miso app's state and API; standard library only)
 
 
 def mini_address():
@@ -167,10 +171,32 @@ def miso():
                       for name, panes in sorted(saved.items())]}
     log = (MGR / "miso/watch.log")
     last = log.read_text().strip().splitlines()[-1] if log.exists() else ""
+    rows = [["Watcher", "running" if running else "not running"], ["Last log line", last]]
+    rows += native_app_rows()
     return {"title": "Miso", "status": "ok" if running else "bad",
-            "rows": [["Watcher", "running" if running else "not running"],
-                     ["Last log line", last]],
+            "rows": rows,
             "table": table, "note": "miso <project> [url…] opens or switches to a chat"}
+
+
+def native_app_rows():
+    """The native miso app (~/projects/miso): misod up, and its projects with their
+    agent statuses. Nothing while it has no state (not in use yet)."""
+    st = newapp.state()
+    h = newapp.health()
+    if h:
+        try:
+            st = newapp.get("/state")
+        except Exception:
+            pass
+    if not st and not h:
+        return []
+    names = [f"{name} ({p.get('status') or '?'}, {len(p.get('tabs') or [])} tab{'' if len(p.get('tabs') or []) == 1 else 's'})"
+             for name, p in newapp.projects(st).items()]
+    boot = f"on, opens {newapp.app_bundle()}" if newapp.boot_enabled() else f"off (touch {newapp.boot_file()})"
+    return [["Native app (misod)", f"up at {newapp.api()}, pid {h.get('pid')}, {h.get('version')}" if h
+             else f"not answering at {newapp.api()}"],
+            ["Native app projects", ", ".join(names) or "none"],
+            ["Native app at boot", boot]]
 
 
 @panel("blocker")

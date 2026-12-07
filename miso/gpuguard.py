@@ -8,7 +8,9 @@ or WindowServer has died or hung.
 It acts in two cases:
 
 1. Orphans. A WebKit GPU or WebContent process whose responsible app (iTerm2,
-   Safari, Playwright...) is no longer running. On 2026-12-06, WindowServer
+   Safari, Playwright...) is no longer running, or any Chromium helper of the
+   native miso app (miso.app, Tauri/CEF: "miso Helper", "miso Helper (Renderer)",
+   "miso Helper (GPU)"...) whose miso app has died. On 2026-12-06, WindowServer
    crashed during a GPU reset loop and took iTerm2 with it, but ftr's page kept
    rendering WebGPU (53 lights at 60 fps) in its orphaned WebContent process for
    47 more minutes, until the power button was held. An orphan has no window,
@@ -19,8 +21,10 @@ It acts in two cases:
    (a loop resets about every 5 s). miso's tainted-GPU rule already holds every
    GPU-heavy page after the first reset; if the resets keep coming, that wasn't
    enough, so every WebKit GPU and WebContent process belonging to iTerm2 is
-   killed. iTerm2's pages then show as crashed until reloaded (`miso` or `show`),
-   which beats a frozen Mac. Then nothing happens for COOLDOWN seconds.
+   killed, and the native miso app's renderer and GPU helpers (its pages and
+   their GPU process; CEF restarts the GPU process, and the pages show as
+   crashed). The pages then need reloading (`miso`, `show`, or the app's
+   reload), which beats a frozen Mac. Then nothing happens for COOLDOWN seconds.
 
   gpuguard.py            # run (what launchd does)
   gpuguard.py --check    # show what it would do now, and do nothing
@@ -41,6 +45,12 @@ HERE = Path(__file__).resolve().parent
 LOG = HERE / "gpuguard.log"
 REPORT_DIRS = [Path("/Library/Logs/DiagnosticReports"), Path("/Library/Logs/DiagnosticReports/Retired")]
 TARGETS = ("com.apple.WebKit.GPU", "com.apple.WebKit.WebContent")
+# The native miso app's Chromium (CEF) helpers live in miso.app/Contents/Frameworks.
+# Their names: "miso Helper (Renderer)", "miso Helper (GPU)", "miso Helper (Plugin)",
+# "miso Helper (Alerts)" and plain "miso Helper", which runs the GPU process
+# (--type=gpu-process) as well as utilities (network, storage).
+MISO_HELPER = "miso Helper"
+MISO_BUNDLE = "miso.app/"
 POLL = 2
 RESETS, WINDOW, COOLDOWN = 3, 60, 30
 
@@ -70,19 +80,39 @@ def command(pid):
 
 def webkit_processes():
     """[(pid, kind, responsible pid, responsible command or None if it has died)]"""
-    out = subprocess.run(["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True).stdout
     found = []
     for line in out.splitlines():
-        pid, _, comm = line.strip().partition(" ")
-        kind = os.path.basename(comm.strip())
-        if kind not in TARGETS:
+        parts = line.split(None, 2)
+        if len(parts) != 3:
             continue
-        pid = int(pid)
-        r = _responsible(pid)
-        if r <= 1 or r == pid:
-            continue  # unknown owner: leave it alone
-        found.append((pid, kind.rsplit(".", 1)[1], r, command(r) if alive(r) else None))
+        pid, ppid, comm = int(parts[0]), int(parts[1]), parts[2].strip()
+        base = os.path.basename(comm)
+        if base in TARGETS:
+            r = _responsible(pid)
+            if r <= 1 or r == pid:
+                continue  # unknown owner: leave it alone
+            found.append((pid, base.rsplit(".", 1)[1], r, command(r) if alive(r) else None))
+        elif base.startswith(MISO_HELPER) and MISO_BUNDLE in comm:
+            # A CEF helper's owner is its parent, the miso app (macOS's responsible
+            # process is whatever launched miso, e.g. iTerm2 for a dev build run from
+            # a terminal). Parent gone (reparented to launchd) or no longer miso: orphan.
+            owner = command(ppid) if ppid > 1 and alive(ppid) else None
+            if owner and MISO_BUNDLE not in owner:
+                owner = None
+            found.append((pid, miso_kind(pid, base), ppid, owner))
     return found
+
+
+def miso_kind(pid, name):
+    """"miso-GPU", "miso-Renderer" or "miso-<other>" for a miso.app helper."""
+    m = re.search(r"\((\w+)\)$", name)
+    if m:
+        return f"miso-{m.group(1)}"
+    args = subprocess.run(["/bin/ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True).stdout
+    t = re.search(r"--type=([\w-]+)", args)
+    t = t.group(1) if t else "helper"
+    return "miso-GPU" if t == "gpu-process" else "miso-Renderer" if t == "renderer" else f"miso-{t}"
 
 
 _seen_resets = {}  # path -> (mtime, is a progress timeout)
@@ -162,11 +192,13 @@ def check(state, dry=False):
         print(f"{len(resets)} GPU reset(s) in the last {WINDOW} s (acts at {RESETS})")
     if len(resets) >= RESETS and now - state["acted"] > COOLDOWN:
         iterm = [p for p in procs if p[3] and "iTerm" in p[3]]
+        miso = [p for p in procs if p[1] in ("miso-GPU", "miso-Renderer")]
         why = f"{len(resets)} GPU resets in {now - resets[0]:.0f} s"
         if not dry:
-            log(f"RESET LOOP: {why}; killing iTerm2's {len(iterm)} WebKit processes")
+            log(f"RESET LOOP: {why}; killing iTerm2's {len(iterm)} WebKit processes"
+                f" and miso's {len(miso)} renderer and GPU helpers")
             state["acted"] = now
-        kill(iterm, why, dry)
+        kill(iterm + miso, why, dry)
 
 
 def main():
