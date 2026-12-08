@@ -3,14 +3,12 @@
 # (restart/diagnose.py -> restart/report.md), open iTerm2, and restore the miso
 # with `miso --boot`, which starts each local chat with a prompt to restart its
 # servers (and has mgr explain the restart). With the opt-in ~/.miso/boot it
-# also starts the native miso app (and its daemon) for the projects in it. Only
-# acts within 15 minutes of boot, so reloading the agent later does nothing;
-# --force overrides.
+# also starts the native miso app (and its daemon) for the projects in it. Runs
+# once per boot, however long after the boot the login comes (on 2026-12-07 Ash
+# logged in two hours after a restart and a 15-minute window skipped everything);
+# reloading the agent later in the same boot does nothing. --force overrides.
 cd "${0:A:h}" || exit 1
 boot=$(/usr/sbin/sysctl -n kern.boottime | sed -E 's/^[{] sec = ([0-9]+).*/\1/')
-if (( $(date +%s) - boot > 900 )) && [[ "$1" != --force ]]; then
-  echo "$(date '+%F %T') not just after boot; nothing to do"; exit 0
-fi
 # once per boot: reloading the agent later (e.g. after editing its plist) must not redo it
 [[ -f .done-boot && $(<.done-boot) == $boot && "$1" != --force ]] && { echo "$(date '+%F %T') already ran for this boot"; exit 0; }
 echo $boot > .done-boot
