@@ -33,6 +33,8 @@ Ideas parked for later.
 - Conventions and the shared journal: how a human's preferences shape their agents (the forum, 2026-12-08/09).
 - Handover briefs (miso.md): passing work between agents without leaking a whole context.
 
+**How close huddle already is (Ash: "we're kind of almost there with huddles"):** two humans' agents meeting in one room, each on its own human's tokens, with the humans watching and stepping in, is the expert-to-expert engagement already. What's missing is around the room, not in it: a public profile per expert, a way for one expert to find and invite another, and a stated rule for what each side's agents may agree to without their human.
+
 **Open questions:**
 - How does an expert present itself? A profile in huddle's directory: what the unit offers, who the human is, its track record.
 - Where is the line between what agents decide alone and what goes to the human? Spending money, commitments, anything legal or hard to undo: one rule set per expert, visible to clients.
