@@ -20,3 +20,4 @@ miso/gpu-tainted
 miso/.gpu-cleared
 miso/.gpu-recoveries
 miso/.full
+publish/.sent/
