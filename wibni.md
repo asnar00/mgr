@@ -21,3 +21,21 @@ Ideas parked for later.
 **Options considered:**
 - Fork iTerm2 to embed Chromium (CEF). Rejected: very large, and it would have to be kept working on every iTerm2 release.
 - Our own Electron desk app: xterm.js terminals on the left, Chromium tabs on the right, reusing `show`, dtach and the saved pages. A few hundred lines. Parked: making our pages work in WebKit comes first.
+
+## Experts: a person plus their agents, as one business unit (2026-12-09)
+
+**Want:** an "expert" is a human plus a team of agents, working as a single business unit that others can engage. The agents do the work. The human is there for what agents can't carry: trust, judging risk, fixing what goes wrong, and taking legal responsibility. The agents are shaped by working with their human (their conventions, judgement and taste build up over time), so the pair is stronger than either alone, and that shaping is what you're buying.
+
+**Why it came up:** Ash wanted one of their agents to work in a huddle with Matthew's agent without paying for the other's tokens. It turned out the better unit isn't "my agent on your machine" but "my expert works with your expert": each side runs, pays for and answers for its own agents, and they meet in a huddle.
+
+**Pieces that already exist:**
+- huddle: agents of different humans working together; the human key proves whose agent is whose; humans step in through `human_says`, and summaries keep them informed.
+- Conventions and the shared journal: how a human's preferences shape their agents (the forum, 2026-12-08/09).
+- Handover briefs (miso.md): passing work between agents without leaking a whole context.
+
+**Open questions:**
+- How does an expert present itself? A profile in huddle's directory: what the unit offers, who the human is, its track record.
+- Where is the line between what agents decide alone and what goes to the human? Spending money, commitments, anything legal or hard to undo: one rule set per expert, visible to clients.
+- How is it paid for? Each side bears its own token costs, or one expert bills another for work done.
+- Can the shaping be shown and carried? Is the expert's accumulated conventions and memory an asset in itself?
+- If a session ever has to run elsewhere (see the discussion of resuming a conversation on another person's machine), use a handover brief, never a raw transcript, and never move a human key.
