@@ -309,10 +309,21 @@ def status():
     return out
 
 
+def unpuny(text):
+    """Show internationalised hosts as people write them (nøøb, not xn--nb-lkaa): Ash's
+    rule, 2026-12-09. Display only; browsers accept either form in links."""
+    def label(m):
+        try:
+            return m.group(0).encode().decode("idna")
+        except UnicodeError:
+            return m.group(0)
+    return re.sub(r"xn--[a-z0-9-]+", label, text)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/api/status":
-            body, ctype = json.dumps(status()).encode(), "application/json"
+            body, ctype = unpuny(json.dumps(status(), ensure_ascii=False)).encode(), "application/json; charset=utf-8"
         elif self.path.startswith("/paused"):
             # miso loads this into a paused chat's browser pane (stops heavy WebGPU pages),
             # and, with ?held=URL, into GPU-heavy panes it didn't reload after a restart
@@ -322,10 +333,10 @@ class Handler(BaseHTTPRequestHandler):
             held, why, gpu = q.get("held", [""])[0], q.get("why", [""])[0], q.get("gpu", [""])[0]
             wait = q.get("wait", [""])[0]
             msg = (f"waiting for the GPU: <b>{escape(gpu)}</b> is in view<br>"
-                   f"(one WebGPU page at a time); this loads when you leave it:<br><code>{escape(wait)}</code>" if gpu and wait else
+                   f"(one WebGPU page at a time); this loads when you leave it:<br><code>{escape(unpuny(wait))}</code>" if gpu and wait else
                    f"paused: <b>{escape(gpu)}</b> has the GPU (one WebGPU page at a time)<br>"
-                   "switch to this tab, or <code>show</code> a page, to take it back" if gpu else f"<b>{escape(why)}</b><br>held, not loaded:<br><code>{escape(held)}</code>" if why else
-                   f"held after a restart, not reloaded:<br><code>{escape(held)}</code><br>"
+                   "switch to this tab, or <code>show</code> a page, to take it back" if gpu else f"<b>{escape(why)}</b><br>held, not loaded:<br><code>{escape(unpuny(held))}</code>" if why else
+                   f"held after a restart, not reloaded:<br><code>{escape(unpuny(held))}</code><br>"
                    "the chat's agent loads it with <code>show</code> once it's safe"
                    if held else "blank (<code>show &lt;url&gt;</code> loads a page here)" if "blank=1" in self.path
                    else "paused while this tab is hidden")
