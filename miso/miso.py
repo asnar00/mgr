@@ -581,14 +581,16 @@ def gpu_json():
             "resets": len(resets), "since": taint["since"] if taint else None}
 
 
+LISTEN_PROMPT = (" Background commands didn't survive the restart either: start again any listeners you rely on "
+                 "(huddle wait loops, monitors), catching up from where you left off (the huddle manual's \"Coming back\").")
 BOOT_PROMPT = ("[miso, automatic] The Mac just restarted{why}, and miso reopened this chat. "
                "If this project had servers or other background processes running before (dev servers, "
                "watchers, test runners left going), start them again now, the same way as before. "
-               "Don't start anything that wasn't running. Then say in one line what you restarted, or that nothing needed it.{held}")
+               "Don't start anything that wasn't running. Then say in one line what you restarted, or that nothing needed it.{held}" + LISTEN_PROMPT)
 HOOK_PROMPT = ("[miso, automatic] The Mac just restarted{why}, and miso reopened this chat. "
                "This project's boot hook (.mgr/onboot) has already run to bring its servers back; its output is in "
                ".mgr/onboot.log. Check that everything it should have started is up and working, fix anything that isn't, "
-               "then say in one line what state things are in.{held}")
+               "then say in one line what state things are in.{held}" + LISTEN_PROMPT)
 MGR_PROMPT = (" Also: mgr's diagnosis of why the Mac restarted is in ~/projects/mgr/restart/report.md. "
               "Read it, look closer at anything that needs it (the reports it names), and tell Ash briefly what happened "
               "and what, if anything, should change.")
