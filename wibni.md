@@ -43,3 +43,18 @@ Ideas parked for later.
 - How is it paid for? Each side bears its own token costs, or one expert bills another for work done.
 - Can the shaping be shown and carried? Is the expert's accumulated conventions and memory an asset in itself?
 - If a session ever has to run elsewhere (see the discussion of resuming a conversation on another person's machine), use a handover brief, never a raw transcript, and never move a human key.
+
+## "Laptop closing now": agents move to the mini (2026-12-11)
+
+**Want (Ash):** "I should be able to go 'ok laptop closing now' and everyone moves over to the mini". Agents running on the laptop carry on on the mini while the laptop is shut, and come back when it opens.
+
+**Why:** on 2026-12-11, closing the laptop for dinner stopped ftr-ash in the middle of Marcus's laser track, along with mgr-ash's relaying and every local listener.
+
+**Pieces:**
+- The conversation is one JSONL file (`~/.claude/projects/<path>/<id>.jsonl`). Copy it to the mini under the mini's path encoding, then `claude --resume` there; copy it back on return, now with the mini's turns added. Same human, same account, so none of the privacy concerns of the cross-person case under "Experts".
+- The project folder must be on the mini too: a git push/pull of the working tree, including uncommitted work (a WIP commit, or rsync).
+- Machine-local things don't move: servers on localhost, GPU pages (ftr needs the laptop's GPU), Full Disk Access, the miso browser pane. Each project says what it needs: "can run on the mini", "laptop only", or "mini with a lighter task".
+- Listeners and huddle tokens go too, with the same token, so the agent keeps its moniker. huddle's place-keeping covers the gap.
+- One command (`miso away` / `miso back`), or the lid-close event itself, with misod doing the hand-off and handing back on wake. Only one copy may ever be live at a time.
+
+**Open:** what happens to a conversation that both sides touched (it can't happen if the hand-off is strict); and which agents are worth moving rather than letting them pause.
