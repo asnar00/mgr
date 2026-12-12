@@ -5,7 +5,7 @@
   <key>Label</key><string>org.mgr.publish</string>
   <!-- republishes files made for Ash (publish/files) to huddle when they change -->
   <key>ProgramArguments</key><array><string>__HOME__/projects/mgr/publish/publish.sh</string></array>
-  <key>WatchPaths</key><array><string>__HOME__/projects/journal.md</string><string>__HOME__/projects/mgr/publish/files</string></array>
+  <key>WatchPaths</key><array><string>__HOME__/projects/journal.md</string><string>__HOME__/projects/how-we-work.md</string><string>__HOME__/projects/mgr/publish/files</string></array>
   <key>StartInterval</key><integer>600</integer>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>__HOME__/projects/mgr/publish/publish.log</string>
