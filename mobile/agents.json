@@ -1,3 +1,19 @@
 {
-  "vert": {"moniker": "vert-ash", "on": "laptop", "laptop": "~/projects/vert", "mini": "~/mirror/vert", "nosync": ["/footage", "/build/"]}
+  "vert": {
+    "moniker": "vert-ash",
+    "on": "laptop",
+    "laptop": "~/projects/vert",
+    "mini": "~/mirror/vert",
+    "nosync": [
+      "/footage",
+      "/build/"
+    ]
+  },
+  "irl": {
+    "moniker": "irl-ash",
+    "on": "laptop",
+    "laptop": "~/projects/irl",
+    "mini": "~/mirror/irl",
+    "nosync": []
+  }
 }

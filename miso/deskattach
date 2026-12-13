@@ -42,5 +42,8 @@ export MISO_FIRST="$first"
 pf=~/.miso/prompts/"$name"
 if [[ -s $pf ]] && (( $(date +%s) - $(stat -f %m "$pf") < 600 )); then export MISO_PROMPT="$(<$pf)"; else export MISO_PROMPT=""; fi
 rm -f "$pf"
-exec dtach -A ~/.dtach/"$name".sock -E -r winch \
+# A twin gets a session of its own (<name>.mirror.sock), so it never attaches to an older
+# session of the same name running in the served folder.
+sock=~/.dtach/"$name".sock; [[ $dir == ~/mirror/"$name" ]] && sock=~/.dtach/"$name".mirror.sock
+exec dtach -A "$sock" -E -r winch \
   zsh -lc 'claude install; if [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || claude --dangerously-skip-permissions "$MISO_FIRST"; exec zsh -l'

@@ -237,9 +237,9 @@ def local_pids(folder):
 def stop_on_mini(pname):
     # End the dtach session miso's deskattach made (its whole process group, so the
     # `claude --continue || claude` chain can't start a fresh conversation).
-    ssh(f"""pid=$(pgrep -f 'dtach -A {mini_home()}/.dtach/{pname}.sock' | head -1)
+    ssh(f"""pid=$(pgrep -f 'dtach -A {mini_home()}/.dtach/{pname}.mirror.sock' | head -1)
 [ -n "$pid" ] && for c in $(pgrep -P $pid); do kill -TERM -- -$(ps -o pgid= -p $c | tr -d ' ') 2>/dev/null; done
-sleep 2; [ -n "$pid" ] && kill -TERM $pid 2>/dev/null; rm -f ~/.dtach/{pname}.sock; true""", check=False)
+sleep 2; [ -n "$pid" ] && kill -TERM $pid 2>/dev/null; rm -f ~/.dtach/{pname}.mirror.sock; true""", check=False)
 
 
 def move(name, to, now=False):
