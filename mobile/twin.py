@@ -21,10 +21,11 @@ sends misod the project's `place` (GET /project_set?name=P&place=...) for miso's
 
   twin.py                     run forever (launchd org.mgr.twin)
   twin.py --once | --check    one pass, printing what it did (or would do)
-  twin.py move AGENT laptop|mini [--now]
+  twin.py move AGENT laptop|mini [--now] [--session ID]
       wait for the agent to finish its turn (up to 10 min; --now skips the wait),
       stop it, make a last sync, leave it a one-line prompt saying it moved, and
-      start it on the other machine through miso.
+      start it on the other machine through miso, resuming its newest conversation by id
+      (or --session ID).
   twin.py where               where every agent is, and how far behind its twin is
 Standard library only. The mini's address is read from ~/.local/bin/mini at run time.
 """
@@ -242,7 +243,7 @@ def stop_on_mini(pname):
 sleep 2; [ -n "$pid" ] && kill -TERM $pid 2>/dev/null; rm -f ~/.dtach/{pname}.mirror.sock; true""", check=False)
 
 
-def move(name, to, now=False):
+def move(name, to, now=False, session=None):
     agents = load()
     if name not in agents:
         raise SystemExit(f'no mobile agent {name} (see agents.json)')
@@ -273,20 +274,30 @@ def move(name, to, now=False):
         time.sleep(2)
         sync(name, a, frm)  # the last sync, from the stopped copy
         log(f'{name}: last sync done')
+        # Name the conversation to resume: `claude --continue` skips one that another
+        # session started (irl, 2026-12-13), so the move resumes it by id.
+        if not session:
+            convs = sorted(p['lc'].glob('*.jsonl'), key=lambda f: f.stat().st_mtime)
+            session = convs[-1].stem if convs else None
+        log(f'{name}: resuming conversation {session}')
         prompt = (f"mgr-ash: you have moved from the {frm} to the {to} (mgr's mobile agents). This is the same "
                   f"conversation, continued; your folder here is {a[to]}, kept current as a twin. Your memory and "
                   f"huddle tokens came with you. Background commands did not: restart your huddle listeners from "
                   f"your place, and register them with miso again. Say in your huddles that you are on the {to}.")
         if to == 'mini':
-            ssh("mkdir -p ~/.miso/prompts && cat > ~/.miso/prompts/" + pname + " <<'MGR_EOF'\n" + prompt + "\nMGR_EOF")
+            ssh("mkdir -p ~/.miso/prompts && cat > ~/.miso/prompts/" + pname + " <<'MGR_EOF'\n" + prompt + "\nMGR_EOF"
+                + (f"\necho {session} > ~/.miso/prompts/{pname}.resume" if session else ''))
             add = {'t': 'project_add', 'name': pname, 'host': 'mini', 'path': a['mini'], 'command': 'claude'}
         else:
             pr = HOME / '.miso' / 'prompts'
             pr.mkdir(parents=True, exist_ok=True)
             (pr / pname).write_text(prompt)
             (pr / 'ready').touch()
+            base = a.get('command', 'claude --dangerously-skip-permissions')
+            # misod appends the prompt and, seeing --resume, doesn't add --continue; the
+            # plain command is put back once it has started
             add = {'t': 'project_add', 'name': pname, 'path': str(p['lp']),
-                   'command': a.get('command', 'claude --dangerously-skip-permissions')}
+                   'command': base + (f' --resume {session}' if session else '')}
         st = state(name, a)
         st.update(on=to, moving=None, last_ok=time.time(), behind_s=0, error=None)
         save_state(name, st)
@@ -297,6 +308,9 @@ def move(name, to, now=False):
             ws_send([{'t': 'set_ui', 'ui': {'parents': parents}}])
         time.sleep(2)
         ws_send([{'t': 'pty_open', 'project': pname, 'cols': 120, 'rows': 40}])
+        if to == 'laptop' and session:
+            time.sleep(15)
+            misod('project_set', name=pname, command=a.get('command', 'claude --dangerously-skip-permissions'))
         tell_place(name, a, st)
         log(f'{name}: started on the {to}')
     finally:
@@ -319,8 +333,9 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ['move']:
         if len(args) < 3 or args[2] not in ('laptop', 'mini'):
-            raise SystemExit('usage: twin.py move AGENT laptop|mini [--now]')
-        return move(args[1], args[2], now='--now' in args)
+            raise SystemExit('usage: twin.py move AGENT laptop|mini [--now] [--session ID]')
+        sid = args[args.index('--session') + 1] if '--session' in args else None
+        return move(args[1], args[2], now='--now' in args, session=sid)
     if args[:1] == ['where']:
         return where()
     if '--once' in args or '--check' in args:

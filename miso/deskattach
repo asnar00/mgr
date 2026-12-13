@@ -42,8 +42,13 @@ export MISO_FIRST="$first"
 pf=~/.miso/prompts/"$name"
 if [[ -s $pf ]] && (( $(date +%s) - $(stat -f %m "$pf") < 600 )); then export MISO_PROMPT="$(<$pf)"; else export MISO_PROMPT=""; fi
 rm -f "$pf"
+# ...and the conversation it names (~/.miso/prompts/<project>.resume): `--continue` skips a
+# conversation another session started, so a move resumes it by id.
+rf=~/.miso/prompts/"$name".resume
+if [[ -n $MISO_PROMPT && -s $rf ]]; then export MISO_RESUME="$(<$rf)"; else export MISO_RESUME=""; fi
+rm -f "$rf"
 # A twin gets a session of its own (<name>.mirror.sock), so it never attaches to an older
 # session of the same name running in the served folder.
 sock=~/.dtach/"$name".sock; [[ $dir == ~/mirror/"$name" ]] && sock=~/.dtach/"$name".mirror.sock
 exec dtach -A "$sock" -E -r winch \
-  zsh -lc 'claude install; if [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || claude --dangerously-skip-permissions "$MISO_FIRST"; exec zsh -l'
+  zsh -lc 'claude install; if [[ -n $MISO_RESUME ]]; then claude --resume "$MISO_RESUME" --dangerously-skip-permissions "$MISO_PROMPT"; elif [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || claude --dangerously-skip-permissions "$MISO_FIRST"; exec zsh -l'
