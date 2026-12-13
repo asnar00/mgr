@@ -9,12 +9,38 @@ name="$1"
 if [[ -z "$name" || "$name" == */* || "$name" == -* ]]; then
   echo "deskattach: bad project name '$name'" >&2; exit 2
 fi
-for dir in ~/projects/"$name" ~/"$name" ""; do [[ -d "$dir" ]] && break; done
+# A mobile agent's twin (~/mirror/<project>, kept by mgr/mobile/twin.py) comes first, so a moved
+# agent never runs in a folder a site is served from.
+for dir in ~/mirror/"$name" ~/projects/"$name" ~/"$name" ~/unseen-tracks/"${name%-agent}" ""; do [[ -d "$dir" ]] && break; done
 if [[ -z "$dir" ]]; then
   echo "deskattach: no project '$name' here (looked in ~/projects/$name and ~/$name)" >&2
   exit 1
 fi
 mkdir -p ~/.dtach
 cd "$dir" || exit 1
+# the folder trusted for Claude Code, so the agent starts without the trust question,
+# and a first prompt for a new conversation (miso, 2026-12-13: Ash's track agents should
+# "just start and trust their folders"; the same as misod does for local agents)
+/usr/bin/python3 - "$PWD" <<'PY' 2>/dev/null
+import json, os, sys, tempfile
+p = os.path.expanduser("~/.claude.json")
+try:
+    d = json.load(open(p))
+except Exception:
+    sys.exit(0)
+pr = d.setdefault("projects", {}).setdefault(sys.argv[1], {})
+if pr.get("hasTrustDialogAccepted") is not True:
+    pr["hasTrustDialogAccepted"] = True
+    fd, t = tempfile.mkstemp(dir=os.path.dirname(p))
+    os.write(fd, json.dumps(d, indent=2).encode()); os.close(fd)
+    os.chmod(t, os.stat(p).st_mode & 0o777); os.replace(t, p)
+PY
+first="miso started you in this folder with a new conversation. Read your CLAUDE.md and do any start-up steps it gives (joining huddles, starting listeners or servers); if it gives none, say hello in a line and wait for Ash."
+export MISO_FIRST="$first"
+# A one-shot prompt left by mgr's `move` (~/.miso/prompts/<project>, under 10 minutes old):
+# the conversation continues with it, so a moved agent knows it moved. Deleted once read.
+pf=~/.miso/prompts/"$name"
+if [[ -s $pf ]] && (( $(date +%s) - $(stat -f %m "$pf") < 600 )); then export MISO_PROMPT="$(<$pf)"; else export MISO_PROMPT=""; fi
+rm -f "$pf"
 exec dtach -A ~/.dtach/"$name".sock -E -r winch \
-  zsh -lc 'claude install; claude --continue --dangerously-skip-permissions || claude --dangerously-skip-permissions; exec zsh -l'
+  zsh -lc 'claude install; if [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || claude --dangerously-skip-permissions "$MISO_FIRST"; exec zsh -l'

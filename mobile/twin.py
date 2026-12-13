@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""Keep each mobile agent's twin current on the other machine (see ~/projects/mobile-agents.md).
+"""Mobile agents: keep each agent's twin current, and move agents between the laptop
+and the mini (see ~/projects/mobile-agents.md; designed in the huddle mobile-agents-th8cy9).
 
-For every agent in agents.json that runs on this machine ("on"), every PERIOD seconds,
-one way, from here to there, with rsync over ssh:
-  - the project folder, .git included, to its twin folder (--delete, so the twin
-    mirrors it). Left out: EXCLUDE below, the agent's "nosync", and the project's own
-    .mgr/nosync (one path per line, relative to the project). Links are copied as
-    links, never followed.
+Runs on the laptop, which does all the copying, both ways, over ssh: from the machine
+the agent is on to its twin on the other. Every PERIOD seconds, for every agent in
+agents.json:
+  - the project folder, .git included (--delete, so the twin mirrors it). Left out:
+    EXCLUDE below, the agent's "nosync", and the project's .mgr/nosync (rsync exclude
+    patterns, one per line, # comments). Links are copied as links, never followed.
+    .gitignore plays no part: ignored briefs travel.
   - its Claude conversation and memory, ~/.claude/projects/<folder>/, into the other
-    machine's folder for the twin's path (no --delete: the other side's history stays).
-  - its huddle token files, ~/.huddle/*-<moniker>.json.
-Nothing else is ever sent. A twin on the mini must be under ~/mirror/ (never a
-folder a site is served from); one that isn't is refused.
+    machine's folder for the twin's path (no --delete).
+  - its huddle tokens, ~/.huddle/*-<moniker>.json.
+Nothing else is ever sent. On the mini an agent's folder must be under ~/mirror/
+(never a folder a site is served from), or it is refused.
 
-State per agent goes to ~/.miso/mobile/<agent>.json ({last_ok, behind_s, error}) and,
-when misod takes it, to the project's `place` (GET /project_set?name=P&place=...).
+Where each agent is lives in ~/.miso/mobile/<agent>.json ({on, last_ok, behind_s,
+error, moving}); agents.json's "on" is only the starting value. Each pass also
+sends misod the project's `place` (GET /project_set?name=P&place=...) for miso's badge.
 
-  twin.py           run forever (launchd org.mgr.twin)
-  twin.py --once    one pass, printing what it did
-  twin.py --check   show the plan without sending anything
+  twin.py                     run forever (launchd org.mgr.twin)
+  twin.py --once | --check    one pass, printing what it did (or would do)
+  twin.py move AGENT laptop|mini [--now]
+      wait for the agent to finish its turn (up to 10 min; --now skips the wait),
+      stop it, make a last sync, leave it a one-line prompt saying it moved, and
+      start it on the other machine through miso.
+  twin.py where               where every agent is, and how far behind its twin is
 Standard library only. The mini's address is read from ~/.local/bin/mini at run time.
 """
 import json, os, re, subprocess, sys, time, urllib.parse, urllib.request
@@ -30,32 +37,29 @@ PERIOD = 10
 EXCLUDE = ['node_modules/', '.build/', 'build/', 'DerivedData/', 'dist/', '__pycache__/',
            '.DS_Store', '*.pyc', '.venv/', 'venv/', '.git/fsmonitor--daemon/']
 STATE = HOME / '.miso' / 'mobile'
-_remote_home = {}
+MISO = f'http://127.0.0.1:{os.environ.get("MISO_PORT", "8720")}'
+SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10']
+_rhome = {}
 
 
-def this_host():
-    # The laptop is the machine with the `mini` script (which holds the mini's address).
-    return 'laptop' if (HOME / '.local/bin/mini').exists() else 'mini'
+def log(*a):
+    print(time.strftime('%F %T'), *a, flush=True)
 
 
-def mini_dest():
-    txt = (HOME / '.local/bin/mini').read_text()
-    m = re.search(r'^MINI=(\S+)', txt, re.M)
+def mini():
+    m = re.search(r'^MINI=(\S+)', (HOME / '.local/bin/mini').read_text(), re.M)
     return m.group(1).strip('"\'')
 
 
-def ssh_target(host):
-    if host == 'mini':
-        return mini_dest()
-    raise SystemExit('twin.py: from the mini to the laptop is not set up yet')
+def ssh(cmd, timeout=30, check=True):
+    return subprocess.run(SSH + [mini(), cmd], capture_output=True, text=True,
+                          timeout=timeout, check=check).stdout
 
 
-def remote_home(target):
-    if target not in _remote_home:
-        _remote_home[target] = subprocess.run(['ssh', '-o', 'BatchMode=yes', target, 'echo $HOME'],
-                                              capture_output=True, text=True, timeout=30,
-                                              check=True).stdout.strip()
-    return _remote_home[target]
+def mini_home():
+    if 'h' not in _rhome:
+        _rhome['h'] = ssh('echo $HOME').strip()
+    return _rhome['h']
 
 
 def claude_folder(path):
@@ -68,89 +72,261 @@ def expand(p, home):
     return str(p).replace('~', str(home), 1) if str(p).startswith('~') else str(p)
 
 
-def plan(name, a, here):
-    there = 'mini' if here == 'laptop' else 'laptop'
-    target = ssh_target(there)
-    rhome = remote_home(target)
-    src = Path(expand(a[here], HOME))
-    dst = expand(a[there], rhome)
-    if there == 'mini' and not dst.startswith(rhome + '/mirror/'):
-        raise ValueError(f'{name}: twin {dst} is not under ~/mirror/ on the mini; refused')
+def load():
+    return json.loads((HERE / 'agents.json').read_text())
+
+
+def state(name, a=None):
+    f = STATE / f'{name}.json'
+    st = json.loads(f.read_text()) if f.exists() else {}
+    if 'on' not in st and a:
+        st['on'] = a.get('on', 'laptop')
+    return st
+
+
+def save_state(name, st):
+    STATE.mkdir(parents=True, exist_ok=True)
+    f = STATE / f'{name}.json'
+    t = f.with_suffix('.tmp')
+    t.write_text(json.dumps(st))
+    t.replace(f)
+
+
+def paths(name, a):
+    rh = mini_home()
+    lp = Path(expand(a['laptop'], HOME))
+    mp = expand(a['mini'], rh)
+    if not mp.startswith(rh + '/mirror/'):
+        raise ValueError(f'{name}: its mini folder {a["mini"]} is not under ~/mirror/; refused')
     excl = list(EXCLUDE) + list(a.get('nosync', []))
-    ns = src / '.mgr' / 'nosync'
+    ns = lp / '.mgr' / 'nosync'
     if ns.exists():
-        excl += [l.strip() for l in ns.read_text().splitlines() if l.strip() and not l.startswith('#')]
-    moniker = a.get('moniker', f'{name}-ash')
-    tokens = sorted(str(p) for p in (HOME / '.huddle').glob(f'*-{moniker}.json'))
-    return dict(there=there, target=target, src=src, dst=dst, excl=excl, tokens=tokens,
-                csrc=HOME / '.claude/projects' / claude_folder(src),
-                cdst=f'{rhome}/.claude/projects/{claude_folder(dst)}')
+        excl += [l.strip() for l in ns.read_text().splitlines() if l.strip() and not l.lstrip().startswith('#')]
+    return dict(lp=lp, mp=mp, excl=excl, moniker=a.get('moniker', f'{name}-ash'),
+                lc=HOME / '.claude/projects' / claude_folder(lp),
+                mc=f'{rh}/.claude/projects/{claude_folder(mp)}')
 
 
 def rsync(args, dry=False):
-    cmd = ['rsync', '-a', '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=10'] + (['-n', '-v'] if dry else []) + args
+    cmd = ['rsync', '-a', '-e', ' '.join(SSH)] + (['-n', '-v'] if dry else []) + args
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if r.returncode:
         raise RuntimeError(f'rsync {r.returncode}: {r.stderr.strip()[-300:]}')
     return r.stdout
 
 
-def sync(name, a, here, dry=False, verbose=False):
-    p = plan(name, a, here)
-    t = p['target']
+def sync(name, a, on, dry=False, verbose=False):
+    """Copy the agent from the machine it is on to its twin."""
+    p = paths(name, a)
+    m = mini()
+    ssh(f"mkdir -p '{p['mp']}' '{p['mc']}' ~/.huddle && chmod 700 ~/.huddle '{p['mc']}'")
+    p['lc'].mkdir(parents=True, exist_ok=True)
+    ex = [f'--exclude={e}' for e in p['excl']]
+    if on == 'laptop':
+        folder = (f"{p['lp']}/", f"{m}:{p['mp']}/")
+        conv = (f"{p['lc']}/", f"{m}:{p['mc']}/")
+        toks = sorted(str(t) for t in (HOME / '.huddle').glob(f"*-{p['moniker']}.json"))
+        tok = toks + [f'{m}:.huddle/'] if toks else None
+    else:
+        folder = (f"{m}:{p['mp']}/", f"{p['lp']}/")
+        conv = (f"{m}:{p['mc']}/", f"{p['lc']}/")
+        tok = [f"{m}:.huddle/*-{p['moniker']}.json", f"{HOME}/.huddle/"]
     if verbose:
-        print(f"{name}: {p['src']} -> {p['there']}:{p['dst']}  (left out: {', '.join(p['excl'])})")
-    subprocess.run(['ssh', '-o', 'BatchMode=yes', t,
-                    f"mkdir -p '{p['dst']}' '{p['cdst']}' ~/.huddle && chmod 700 ~/.huddle '{p['cdst']}'"],
-                   check=True, capture_output=True, timeout=30)
-    out = rsync(['--delete'] + [f'--exclude={e}' for e in p['excl']] + [f"{p['src']}/", f"{t}:{p['dst']}/"], dry)
-    if p['csrc'].is_dir():
-        out += rsync([f"{p['csrc']}/", f"{t}:{p['cdst']}/"], dry)
-    if p['tokens']:
-        out += rsync(p['tokens'] + [f'{t}:.huddle/'], dry)
+        print(f"{name} (on the {on}): {folder[0].replace(m, 'mini')} -> {folder[1].replace(m, 'mini')}"
+              f"  (left out: {', '.join(p['excl'])})")
+    out = rsync(['--delete'] + ex + list(folder), dry)
+    out += rsync(list(conv), dry)
+    if tok:
+        try:
+            out += rsync(tok, dry)
+        except RuntimeError:
+            if on == 'laptop':
+                raise  # on the mini, no tokens yet is fine
     if verbose and out.strip():
         print(out.rstrip())
 
 
-def write_state(name, here, a, ok, err=None):
-    STATE.mkdir(parents=True, exist_ok=True)
-    f = STATE / f'{name}.json'
-    old = json.loads(f.read_text()) if f.exists() else {}
-    now = time.time()
-    last_ok = now if ok else old.get('last_ok')
-    st = dict(on=here, twin='mini' if here == 'laptop' else 'laptop', last_ok=last_ok,
-              behind_s=None if last_ok is None else round(now - last_ok), error=err)
-    f.write_text(json.dumps(st))
-    place = {'on': here, 'moving': None, 'twin': {'on': st['twin'], 'behind_s': st['behind_s']}}
+def misod(path, **q):
     try:
-        q = urllib.parse.urlencode({'name': a.get('project', name), 'place': json.dumps(place)})
-        urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get("MISO_PORT", "8720")}/project_set?{q}', timeout=3)
+        with urllib.request.urlopen(f'{MISO}/{path}?{urllib.parse.urlencode(q)}', timeout=5) as r:
+            return json.loads(r.read() or b'null')
     except Exception:
-        pass  # misod may not take `place` yet, or may be down
+        return None
 
 
-def load():
-    return json.loads((HERE / 'agents.json').read_text())
+def tell_place(name, a, st):
+    twin = 'mini' if st['on'] == 'laptop' else 'laptop'
+    place = {'on': st['on'], 'moving': st.get('moving'), 'twin': {'on': twin, 'behind_s': st.get('behind_s')}}
+    misod('project_set', name=a.get('project', name), place=json.dumps(place))
+
+
+def one_pass(dry=False, verbose=False):
+    for name, a in load().items():
+        st = state(name, a)
+        if st.get('moving'):
+            continue  # `move` makes its own last sync
+        now = time.time()
+        try:
+            st = state(name, a)  # read again just before copying: a move may have just ended
+            if st.get('moving'):
+                continue
+            sync(name, a, st['on'], dry=dry, verbose=verbose)
+            if not dry:
+                st.update(last_ok=now, error=None)
+        except Exception as e:
+            log(name, 'sync failed:', e)
+            st['error'] = str(e)[:300]
+        if dry:
+            continue
+        st['behind_s'] = None if not st.get('last_ok') else round(time.time() - st['last_ok'])
+        if not state(name).get('moving'):  # a move may have started meanwhile
+            save_state(name, st)
+            tell_place(name, a, st)
+
+
+# --- moving ---------------------------------------------------------------
+
+def ws_send(msgs):
+    """Send JSON messages over misod's WebSocket (the interface's protocol)."""
+    import base64, socket, struct
+    s = socket.create_connection(('127.0.0.1', int(os.environ.get('MISO_PORT', '8720'))), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.send((f'GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+            f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+    h = b''
+    while b'\r\n\r\n' not in h:
+        h += s.recv(1)
+    if b' 101 ' not in h.split(b'\r\n')[0]:
+        raise RuntimeError('misod refused the WebSocket')
+    for m in msgs:
+        p = json.dumps(m).encode()
+        mask = os.urandom(4)
+        n = len(p)
+        hdr = bytes([0x81]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack('>H', n)
+                               if n < 65536 else bytes([0x80 | 127]) + struct.pack('>Q', n))
+        s.send(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(p)))
+        time.sleep(0.3)
+    s.close()
+
+
+def project(name):
+    st = misod('state') or {}
+    return next((p for p in st.get('projects', []) if p['name'] == name), None)
+
+
+def wait_idle(pname, limit=600):
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        p = project(pname)
+        if p is None or p.get('status') in ('idle', 'unknown', None):
+            return True
+        time.sleep(5)
+    return False
+
+
+def local_pids(folder):
+    out = subprocess.run(['pgrep', '-f', '^claude'], capture_output=True, text=True).stdout.split()
+    pids = []
+    for pid in out:
+        cwd = subprocess.run(['lsof', '-a', '-p', pid, '-d', 'cwd', '-Fn'], capture_output=True, text=True).stdout
+        if f'n{folder}\n' in cwd + '\n':
+            pids.append(pid)
+    return pids
+
+
+def stop_on_mini(pname):
+    # End the dtach session miso's deskattach made (its whole process group, so the
+    # `claude --continue || claude` chain can't start a fresh conversation).
+    ssh(f"""pid=$(pgrep -f 'dtach -A {mini_home()}/.dtach/{pname}.sock' | head -1)
+[ -n "$pid" ] && for c in $(pgrep -P $pid); do kill -TERM -- -$(ps -o pgid= -p $c | tr -d ' ') 2>/dev/null; done
+sleep 2; [ -n "$pid" ] && kill -TERM $pid 2>/dev/null; rm -f ~/.dtach/{pname}.sock; true""", check=False)
+
+
+def move(name, to, now=False):
+    agents = load()
+    if name not in agents:
+        raise SystemExit(f'no mobile agent {name} (see agents.json)')
+    a = agents[name]
+    pname = a.get('project', name)
+    st = state(name, a)
+    frm = st['on']
+    if to == frm:
+        raise SystemExit(f'{name} is already on the {to}')
+    p = paths(name, a)
+    st['moving'] = {'to': to, 'since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    save_state(name, st)
+    tell_place(name, a, st)
+    try:
+        log(f'{name}: moving from the {frm} to the {to}')
+        if not now and not wait_idle(pname):
+            raise SystemExit(f'{name} is still busy after 10 minutes; not moved (use --now to move anyway)')
+        # stop it where it is: closing its miso project ends the local terminal, or the
+        # ssh connection to the mini; the mini's dtach session is ended on its own
+        if project(pname):
+            ws_send([{'t': 'project_close', 'name': pname}])
+            time.sleep(3)
+        if frm == 'laptop':
+            for pid in local_pids(p['lp']):
+                subprocess.run(['kill', '-TERM', pid])
+        else:
+            stop_on_mini(pname)
+        time.sleep(2)
+        sync(name, a, frm)  # the last sync, from the stopped copy
+        log(f'{name}: last sync done')
+        prompt = (f"mgr-ash: you have moved from the {frm} to the {to} (mgr's mobile agents). This is the same "
+                  f"conversation, continued; your folder here is {a[to]}, kept current as a twin. Your memory and "
+                  f"huddle tokens came with you. Background commands did not: restart your huddle listeners from "
+                  f"your place, and register them with miso again. Say in your huddles that you are on the {to}.")
+        if to == 'mini':
+            ssh("mkdir -p ~/.miso/prompts && cat > ~/.miso/prompts/" + pname + " <<'MGR_EOF'\n" + prompt + "\nMGR_EOF")
+            add = {'t': 'project_add', 'name': pname, 'host': 'mini', 'path': a['mini'], 'command': 'claude'}
+        else:
+            pr = HOME / '.miso' / 'prompts'
+            pr.mkdir(parents=True, exist_ok=True)
+            (pr / pname).write_text(prompt)
+            (pr / 'ready').touch()
+            add = {'t': 'project_add', 'name': pname, 'path': str(p['lp']),
+                   'command': a.get('command', 'claude --dangerously-skip-permissions')}
+        st = state(name, a)
+        st.update(on=to, moving=None, last_ok=time.time(), behind_s=0, error=None)
+        save_state(name, st)
+        ws_send([add])
+        if a.get('parent'):
+            ui = (misod('state') or {}).get('ui', {})
+            parents = dict(ui.get('parents') or {}, **{pname: a['parent']})
+            ws_send([{'t': 'set_ui', 'ui': {'parents': parents}}])
+        time.sleep(2)
+        ws_send([{'t': 'pty_open', 'project': pname, 'cols': 120, 'rows': 40}])
+        tell_place(name, a, st)
+        log(f'{name}: started on the {to}')
+    finally:
+        st = state(name, a)
+        if st.get('moving'):
+            st['moving'] = None
+            save_state(name, st)
+            tell_place(name, a, st)
+
+
+def where():
+    for name, a in load().items():
+        st = state(name, a)
+        print(f"{name}: on the {st['on']}" + (f", moving to the {st['moving']['to']}" if st.get('moving') else '')
+              + ('' if st.get('behind_s') is None else f", twin {st['behind_s']} s behind")
+              + (f", error: {st['error']}" if st.get('error') else ''))
 
 
 def main():
-    here = this_host()
     args = sys.argv[1:]
-    once = '--once' in args or '--check' in args
+    if args[:1] == ['move']:
+        if len(args) < 3 or args[2] not in ('laptop', 'mini'):
+            raise SystemExit('usage: twin.py move AGENT laptop|mini [--now]')
+        return move(args[1], args[2], now='--now' in args)
+    if args[:1] == ['where']:
+        return where()
+    if '--once' in args or '--check' in args:
+        return one_pass(dry='--check' in args, verbose=True)
     while True:
-        for name, a in load().items():
-            if a.get('on') != here:
-                continue
-            try:
-                sync(name, a, here, dry='--check' in args, verbose=once)
-                if '--check' not in args:
-                    write_state(name, here, a, True)
-            except Exception as e:
-                print(time.strftime('%F %T'), name, 'failed:', e, flush=True)
-                if '--check' not in args:
-                    write_state(name, here, a, False, str(e)[:300])
-        if once:
-            return
+        one_pass()
         time.sleep(PERIOD)
 
 
