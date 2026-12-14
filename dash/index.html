@@ -35,6 +35,11 @@
   td { padding: 3px 6px 3px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: top; }
   tr:last-child td { border-bottom: none; }
   ul.items { margin: 10px 0 0; padding-left: 18px; }
+  .wibni .ideas { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; margin-top: 6px; }
+  .wibni .idea { background: var(--bg); border-radius: 9px; padding: 10px 12px; border-left: 3px solid #9b6ee8; font-size: 13px; }
+  .wibni .idea h3 { margin: 0 0 2px; font-size: 13px; } .wibni .idea .date { color: var(--muted); font-size: 11px; }
+  .wibni .idea .want { margin: 6px 0 0; } .wibni .idea .md { font-size: 12.5px; }
+  .wibni .idea .md p, .wibni .idea .md ul { margin: 4px 0; }
   details.more { margin-top: 8px; } details.more summary { cursor: pointer; color: var(--accent); font-size: 12px; }
   .note { margin-top: 10px; color: var(--muted); font-size: 12px; }
   .note code, .md code { background: var(--bg); border-radius: 4px; padding: 0 4px; font-size: 12px; }
@@ -219,7 +224,33 @@ document.addEventListener("click", async ev => {
                                         if (e.key === "Escape") tile.querySelector(".cancel").click(); });
 });
 
+// wibni.md: "## Title (date)" sections, each a card: its "**Want:**" line up front, the rest behind "more"
+function wibni(p) {
+  const secs = []; let cur = null, intro = "";
+  for (const line of p.markdown.split("\n")) {
+    const m = line.match(/^##\s+(.*)/);
+    if (m) { cur = {title: m[1], body: []}; secs.push(cur); }
+    else if (cur) cur.body.push(line);
+    else if (line.trim() && !line.startsWith("# ")) intro += line + " ";
+  }
+  let h = `<div class="card wide wibni"><h2><span class="dot ${p.status || ""}"></span>${esc(p.title)}</h2>`;
+  if (intro.trim()) h += `<div class="note" style="margin-top:0">${inline(intro.trim())}</div>`;
+  h += `<div class="ideas">`;
+  for (const sct of secs) {
+    const t = sct.title.match(/^(.*?)\s*\((\d{4}-\d\d-\d\d)\)\s*$/);
+    const body = sct.body.join("\n").trim();
+    const wl = sct.body.find(l => /^\*\*Want:\*\*/.test(l)) || sct.body.find(l => l.trim() && !l.startsWith("*")) || "";
+    const want = wl.replace(/^\*\*Want:\*\*\s*/, "");
+    const rest = body.replace(wl, "").trim(), key = "wibni:" + sct.title;
+    h += `<div class="idea"><h3>${inline(t ? t[1] : sct.title)}</h3>${t ? `<span class="date">${t[2]}</span>` : ""}` +
+         (want ? `<p class="want">${inline(want)}</p>` : "") +
+         (rest ? `<details class="more"${OPEN.has(key) ? " open" : ""} data-name="${esc(key)}"><summary>more</summary><div class="md">${markdown(rest)}</div></details>` : "") + "</div>";
+  }
+  return h + "</div></div>";
+}
+
 function render(p) {
+  if (p.name === "wibni" && p.markdown && p.markdown.includes("\n## ")) return wibni(p);
   if (p.name === "brief" && p.markdown && p.markdown.includes("\n## ")) return brief(p);
   let h = `<div class="card${WIDE.has(p.name) ? " wide" : ""}">`;
   h += `<h2><span class="dot ${p.status || ""}"></span>${esc(p.title)}</h2>`;
