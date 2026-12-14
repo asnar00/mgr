@@ -37,7 +37,13 @@ doesn't need Ash's eye.
 One or two sentences: the state of things, and the one thing that most needs Ash.
 
 ## Waiting on you
-- What, which agent, since when. Gos, secrets, purchases, huddle needs, questions.
+- **Short title:** the question, put so it stands alone; since when. [→ project]
+  (Gos, secrets, purchases, huddle needs, questions. End each item Ash can answer in words
+  with `[→ project]`, the miso project whose agent should get the answer: the card becomes
+  clickable, and Ash's words are typed into that agent's chat as
+  `[Ash, answering a card in mgr's morning brief: "<title>"] <words>`. Answers are kept in
+  brief/answers.json and shown on the card. Use it in other sections too, for anything
+  waiting on Ash.)
 
 ## People
 - Huddles with people other than Ash that moved, and anything owed to them.

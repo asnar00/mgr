@@ -56,6 +56,19 @@
   .brief .k-wait { --k: var(--warn); } .brief .k-people { --k: var(--accent); } .brief .k-flight { --k: var(--ok); }
   .brief .k-open { --k: var(--muted); } .brief .k-soon { --k: #9b6ee8; } .brief .k-health { --k: var(--ok); }
   .brief .k-week { --k: var(--line); }
+  .brief .tile.ask { cursor: pointer; position: relative; }
+  .brief .tile.ask:hover { outline: 1px solid var(--k, var(--accent)); }
+  .brief .tile .to { display: inline-block; margin-top: 5px; font-size: 11px; color: var(--muted); }
+  .brief .tile.ask .to::after { content: " · click to answer"; }
+  .brief .tile.done { opacity: .6; } .brief .tile.done .to::after { content: ""; }
+  .brief .tile .said { margin-top: 5px; font-size: 12px; color: var(--ok); }
+  .brief .tile textarea { width: 100%; margin-top: 6px; min-height: 64px; font: inherit; border-radius: 6px;
+                          border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 6px; }
+  .brief .tile .bar { display: flex; gap: 6px; margin-top: 5px; align-items: center; }
+  .brief .tile button { font: inherit; font-size: 12px; border-radius: 6px; border: 1px solid var(--line);
+                        background: var(--card); color: var(--ink); padding: 3px 10px; cursor: pointer; }
+  .brief .tile button.send { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .brief .tile .err { color: var(--bad); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -112,15 +125,53 @@ function brief(p) {
     h += `<div class="sec k-${k}"><h3>${esc(s.name)}<span class="n">${s.tiles.length ? "· " + s.tiles.length : ""}</span></h3><div class="tiles">`;
     const tiles = s.tiles.length ? s.tiles : (s.text.trim() ? [{text: s.text.trim(), sub: []}] : []);
     for (const t of tiles) {
-      const m = t.text.match(/^\*\*([^*]+?):?\*\*:?\s*(.*)$/);
-      h += `<div class="tile">${m ? `<b>${inline(m[1])}</b>${inline(m[2])}` : inline(t.text)}` +
-           (t.sub.length ? "<ul>" + t.sub.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>" : "") + "</div>";
+      // a trailing "[→ project]" names the agent an answer goes to: the card is clickable
+      let text = t.text, to = null, a;
+      if ((a = text.match(/\s*\[→\s*([A-Za-z0-9_.-]+)\]\s*$/))) { to = a[1]; text = text.slice(0, a.index); }
+      const m = text.match(/^\*\*([^*]+?):?\*\*:?\s*(.*)$/);
+      const key = m ? m[1] : text.slice(0, 80), said = to && (p.answers || {})[key];
+      h += `<div class="tile${to ? (said ? " done" : " ask") : ""}"${to ? ` data-to="${esc(to)}" data-item="${esc(key)}"` : ""}>` +
+           (m ? `<b>${inline(m[1])}</b>${inline(m[2])}` : inline(text)) +
+           (t.sub.length ? "<ul>" + t.sub.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>" : "") +
+           (to ? `<span class="to">→ ${esc(to)}</span>` : "") +
+           (said ? `<div class="said">✓ you said: ${esc(said.text)}</div>` : "") + "</div>";
     }
     h += "</div></div>";
   }
   if (p.note) h += `<div class="note">${inline(p.note)}</div>`;
+  BRIEF_DAY = p.day || "";
   return h + "</div>";
 }
+
+// answering a card: click opens a box; Send types Ash's words into that agent's chat
+let BRIEF_DAY = "", editing = false;
+document.addEventListener("click", async ev => {
+  const tile = ev.target.closest(".brief .tile.ask");
+  if (!tile) return;
+  if (ev.target.closest("button")) {
+    const ta = tile.querySelector("textarea");
+    if (ev.target.classList.contains("cancel")) { tile.querySelector(".answer").remove(); editing = false; return; }
+    const text = ta.value.trim(); if (!text) return;
+    ev.target.disabled = true;
+    try {
+      const r = await fetch("/api/reply", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({project: tile.dataset.to, item: tile.dataset.item, text, day: BRIEF_DAY})});
+      if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.status);
+      editing = false; refresh();
+    } catch (e) {
+      ev.target.disabled = false;
+      tile.querySelector(".err").textContent = "not sent: " + e.message;
+    }
+    return;
+  }
+  if (tile.querySelector(".answer")) return;
+  editing = true;
+  tile.insertAdjacentHTML("beforeend", `<div class="answer"><textarea placeholder="Your answer for ${esc(tile.dataset.to)}…"></textarea>` +
+    `<div class="bar"><button class="send">Send to ${esc(tile.dataset.to)}</button><button class="cancel">Cancel</button><span class="err"></span></div></div>`);
+  const ta = tile.querySelector("textarea"); ta.focus();
+  ta.addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) tile.querySelector(".send").click();
+                                        if (e.key === "Escape") tile.querySelector(".cancel").click(); });
+});
 
 function render(p) {
   if (p.name === "brief" && p.markdown && p.markdown.includes("\n## ")) return brief(p);
@@ -137,6 +188,7 @@ function render(p) {
 }
 
 async function refresh() {
+  if (editing) return;  // don't wipe an answer being typed
   try {
     const panels = await (await fetch("/api/status")).json();
     document.getElementById("panels").innerHTML = panels.map(render).join("");

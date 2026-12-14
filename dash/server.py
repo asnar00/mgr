@@ -88,7 +88,11 @@ def brief():
     f = files[-1]
     md = f.read_text()
     old = f.stem != time.strftime("%Y-%m-%d")
-    return {"title": "Today" if not old else f"Brief of {f.stem}", "markdown": md,
+    try:
+        answers = json.loads((MGR / "brief/answers.json").read_text()).get(f.stem, {})
+    except (OSError, ValueError):
+        answers = {}
+    return {"title": "Today" if not old else f"Brief of {f.stem}", "markdown": md, "answers": answers, "day": f.stem,
             "status": "warn" if old and time.localtime().tm_wday < 5 and time.localtime().tm_hour >= 10 else "ok",
             "note": f"written {time.strftime('%H:%M', time.localtime(f.stat().st_mtime))}"}
 
@@ -395,6 +399,52 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        # /api/reply {project, item, text}: Ash answered a brief card; type it into that agent's
+        # terminal through misod. Only from this page: same-origin JSON (a cross-site page can't
+        # send that without a preflight this server never grants).
+        if self.path != "/api/reply":
+            self.send_error(404)
+            return
+        origin = self.headers.get("Origin", "")
+        if origin not in (f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}") or \
+                not self.headers.get("Content-Type", "").startswith("application/json"):
+            self.send_error(403)
+            return
+        try:
+            d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 20000)))
+            project, item, text = str(d["project"]), str(d.get("item", ""))[:300], str(d["text"]).strip()[:4000]
+        except Exception:
+            self.send_error(400)
+            return
+        if not text or project not in newapp.projects():
+            self.send_error(400, "unknown project or empty answer")
+            return
+        sys.path.insert(0, str(MGR / "brief"))
+        import morning  # noqa: E402  (its ws_send talks to misod)
+        prompt = f"[Ash, answering a card in mgr's morning brief: \"{item}\"] {text}".replace("\r", " ").replace("\n", " ")
+        try:
+            morning.ws_send({"t": "pty_write", "project": project, "data": prompt})
+            time.sleep(0.8)
+            morning.ws_send({"t": "pty_write", "project": project, "data": "\r"})
+            ok = True
+        except Exception as e:
+            ok, err = False, str(e)
+        if ok:
+            f = MGR / "brief/answers.json"
+            try:
+                answers = json.loads(f.read_text())
+            except (OSError, ValueError):
+                answers = {}
+            day = d.get("day") if re.fullmatch(r"\d{4}-\d\d-\d\d", str(d.get("day", ""))) else time.strftime("%Y-%m-%d")
+            answers.setdefault(day, {})[item] = {"project": project, "text": text, "at": time.time()}
+            f.write_text(json.dumps(answers, indent=1, ensure_ascii=False))
+        body = json.dumps({"ok": ok} if ok else {"ok": False, "error": err}).encode()
+        self.send_response(200 if ok else 502)
+        self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(body)
 
