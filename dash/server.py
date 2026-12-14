@@ -6,7 +6,8 @@ Run: python3 server.py   (serves http://localhost:8700, localhost only)
 The page is a set of panels. Each panel is a function decorated with @panel
 that returns a dict: {"title": str, "rows": [[label, value], ...]} plus any of
 "items" (list of str), "table" ({"cols": [...], "rows": [[...]]}),
-"markdown" (str), "status" ("ok" | "warn" | "bad"), "note" (str).
+"markdown" (str), "collapsed" (str: the markdown sits behind a click with this label),
+"status" ("ok" | "warn" | "bad"), "note" (str).
 Slow panels can pass every=<seconds> to be refreshed in the background
 instead of on each request. To add something to the dashboard, add a panel.
 Standard library only.
@@ -314,7 +315,8 @@ def restart():
     log = MGR / "restart/onboot.log"
     last = log.read_text().strip().splitlines()[-1] if log.exists() and log.read_text().strip() else ""
     return {"title": "Last restart", "status": "warn" if head.startswith("abnormal") else "ok",
-            "markdown": "\n".join(lines[2:]), "rows": [["When", head.partition(": ")[2] or head],
+            "markdown": "\n".join(lines[2:]), "collapsed": "the full report",
+            "rows": [["When", head.partition(": ")[2] or head],
                                                        ["Boot agent", last]],
             "note": "Written at login by `restart/diagnose.py`; the miso is restored and each local chat asked to restart its servers."}
 

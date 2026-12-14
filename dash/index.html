@@ -35,6 +35,7 @@
   td { padding: 3px 6px 3px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: top; }
   tr:last-child td { border-bottom: none; }
   ul.items { margin: 10px 0 0; padding-left: 18px; }
+  details.more { margin-top: 8px; } details.more summary { cursor: pointer; color: var(--accent); font-size: 12px; }
   .note { margin-top: 10px; color: var(--muted); font-size: 12px; }
   .note code, .md code { background: var(--bg); border-radius: 4px; padding: 0 4px; font-size: 12px; }
   .md h1 { font-size: 15px; margin: 0 0 6px; } .md h2 { font-size: 14px; margin: 14px 0 4px; }
@@ -82,6 +83,8 @@
 <main id="panels"></main>
 <script>
 const WIDE = new Set(["wibni", "services", "restart"]);
+const OPEN = new Set();  // collapsed panels Ash has opened, kept open across refreshes
+document.addEventListener("toggle", e => { const d = e.target; if (d.matches && d.matches("details.more")) d.open ? OPEN.add(d.dataset.name) : OPEN.delete(d.dataset.name); }, true);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function inline(s) {
@@ -225,7 +228,9 @@ function render(p) {
     h += "<table><tr>" + p.table.cols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>" +
          p.table.rows.map(r => "<tr>" + r.map(c => `<td class="${["failed","stopped"].includes(c) ? c : ""}">${esc(c)}</td>`).join("") + "</tr>").join("") + "</table>";
   if (p.items) h += `<ul class="items">` + p.items.map(i => `<li>${esc(i)}</li>`).join("") + "</ul>";
-  if (p.markdown) h += `<div class="md">${markdown(p.markdown)}</div>`;
+  if (p.markdown) h += p.collapsed
+    ? `<details class="more"${OPEN.has(p.name) ? " open" : ""} data-name="${esc(p.name)}"><summary>${esc(p.collapsed)}</summary><div class="md">${markdown(p.markdown)}</div></details>`
+    : `<div class="md">${markdown(p.markdown)}</div>`;
   if (p.note) h += `<div class="note">${inline(p.note)}</div>`;
   return h + "</div>";
 }
