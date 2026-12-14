@@ -159,7 +159,14 @@ document.addEventListener("click", async ev => {
     fetch("/api/open", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({project: op.dataset.open})});
     return;
   }
-  if (ev.target.closest("a.doc")) return;
+  const doc = ev.target.closest("a.doc");
+  if (doc) {  // a new tab in mgr's own pane in miso (falls back to the browser's own if that fails)
+    ev.preventDefault(); ev.stopPropagation();
+    const r = await fetch("/api/open", {method: "POST", headers: {"Content-Type": "application/json"},
+                                        body: JSON.stringify({project: "mgr", url: doc.href})}).catch(() => null);
+    if (!r || !r.ok) window.open(doc.href, "_blank");
+    return;
+  }
   const tile = ev.target.closest(".brief .tile.ask");
   if (!tile) return;
   if (ev.target.closest("button")) {

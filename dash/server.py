@@ -415,16 +415,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if self.path == "/api/open":  # {project}: show that agent's chat in miso
+            # {project}: show that agent's chat; {project, url}: open url in a new tab of that
+            # project's pane (the brief's "details" links open in mgr's own pane)
             try:
-                project = str(json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2000)))["project"])
+                d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4000)))
+                project, url = str(d["project"]), str(d.get("url") or "")
             except Exception:
                 self.send_error(400)
                 return
-            if project not in newapp.projects():
-                self.send_error(400, "unknown project")
+            if project not in newapp.projects() or (url and not re.match(r"https?://", url)):
+                self.send_error(400, "unknown project or bad url")
                 return
             try:
-                ok = bool(newapp.get("/project", name=project))
+                ok = bool(newapp.get("/open", project=project, url=url) if url else newapp.get("/project", name=project))
             except Exception:
                 ok = False
             body = json.dumps({"ok": ok}).encode()
