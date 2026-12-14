@@ -155,6 +155,33 @@ echo CLAUDES $(pgrep -x claude | wc -l)
             "items": [f"miso chat: {c}" for c in chats] or ["no persistent miso chats"]}
 
 
+@panel("alert")
+def alert():
+    """The mini watcher (alert/watch.py): what it last saw, and the last text it sent Ash."""
+    try:
+        st = json.loads((MGR / "alert/state.json").read_text())
+    except (OSError, ValueError):
+        return {"title": "Mini alerts", "status": "warn", "rows": [["Watcher", "no state yet"]]}
+    checked = st.get("checked", 0)
+    rows = [["Last check", ago(int(time.time() - checked)) + " ago" if checked else "never"]]
+    status = "ok"
+    if time.time() - checked > 300:
+        rows.append(["Watcher", "stale: is org.mgr.alert running?"]); status = "warn"
+    if st.get("laptop_offline"):
+        rows.append(["Laptop", "offline, not checking"]); status = "warn"
+    res = st.get("results", {})
+    down = [k for k, v in res.items() if not v["ok"]]
+    rows.append(["Down", ", ".join(f"{k} ({res[k]['detail']})" for k in down) if down else "nothing"])
+    if down:
+        status = "bad"
+    if not (Path.home() / ".secrets/ash-phone").exists():
+        rows.append(["Texts", "no number yet (~/.secrets/ash-phone)"]); status = "bad" if down else "warn"
+    lt = st.get("last_text")
+    if lt:
+        rows.append(["Last text", f"{time.strftime('%d %b %H:%M', time.localtime(lt['at']))}: {lt['result']}"])
+    return {"title": "Mini alerts", "rows": rows, "status": status}
+
+
 @panel("miso")
 def miso():
     info = sh(["launchctl", "print", f"gui/{os.getuid()}/org.mgr.miso-watch"])

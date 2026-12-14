@@ -22,3 +22,5 @@ miso/.gpu-recoveries
 miso/.full
 publish/.sent/
 mobile/twin.log
+alert/state.json
+alert/watch.log

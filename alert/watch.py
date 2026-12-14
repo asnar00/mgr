@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""alert/watch.py: text Ash when the mac mini or its sites are down (Ash, 2026-12-14:
+"we should consider it being down to be an urgent emergency, and notify me via SMS").
+
+Runs on the laptop (launchd org.mgr.alert, log alert/watch.log). Every minute it checks:
+  - ssh: the mini answers (`true` over ssh, BatchMode, 10 s);
+  - sites: each public site in SITES answers through the tunnel with a status below 500
+    (Cloudflare's 502/530 pages mean the tunnel or the site is down).
+A failure counts only if the laptop itself is online (it can reach a well-known site), so
+a laptop on a dead network never texts. After DOWN_AFTER failed minutes in a row it texts
+Ash what is down and since when, through Messages (SMS if this Mac can send it, else
+iMessage), shows a macOS notification, and texts again every REPEAT_S while it stays down;
+when everything answers again it texts that too. Ash's number is ~/.secrets/ash-phone
+(line 1), never in this repo. State (for the dashboard) is alert/state.json.
+
+  watch.py            run forever
+  watch.py --once     one check, printed (no texts)
+  watch.py --test     send a test text now
+Standard library only.
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+STATE = HERE / "state.json"
+SITES = {  # name -> address; huddle, msg and nøøb are what people use most
+    "irl": "https://irl.xn--nb-lkaa.org/",
+    "unseen": "https://unseen.xn--nb-lkaa.org/",
+    "huddle": "https://huddle.xn--nb-lkaa.org/",
+    "msg": "https://msg.xn--nb-lkaa.org/",
+    "nøøb": "https://www.xn--nb-lkaa.org/",
+}
+ONLINE = ["https://www.apple.com/library/test/success.html", "https://1.1.1.1/"]
+EVERY = 60
+DOWN_AFTER = 3     # failed checks in a row before texting
+REPEAT_S = 30 * 60
+
+
+def log(msg):
+    print(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+
+
+def mini_address():
+    m = re.search(r'^MINI=["\']?([^"\'\s]+)', (HOME / ".local/bin/mini").read_text(), re.M)
+    return m.group(1) if m else ""
+
+
+def http_ok(url, timeout=15):
+    """(ok, detail): ok if it answered with a status below 500."""
+    req = urllib.request.Request(url, headers={"User-Agent": "mgr-alert/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return True, str(r.status)
+    except urllib.error.HTTPError as e:
+        return e.code < 500, str(e.code)
+    except Exception as e:
+        return False, type(e).__name__
+
+
+def online():
+    return any(http_ok(u, 8)[0] for u in ONLINE)
+
+
+def ssh_ok():
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(), "true"],
+                           capture_output=True, timeout=25)
+        return r.returncode == 0, "ok" if r.returncode == 0 else f"exit {r.returncode}"
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+
+
+def check():
+    """{name: (ok, detail)} for ssh and each site, or None if the laptop is offline."""
+    if not online():
+        return None
+    res = {"mini (ssh)": ssh_ok()}
+    for name, url in SITES.items():
+        ok, detail = http_ok(url)
+        if not ok:  # one retry, so a single slow answer isn't a failure
+            time.sleep(3)
+            ok, detail = http_ok(url)
+        res[name] = (ok, detail)
+    return res
+
+
+def phone():
+    try:
+        return (HOME / ".secrets/ash-phone").read_text().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return ""
+
+
+SEND = '''on run argv
+  set theText to item 1 of argv
+  set theNumber to item 2 of argv
+  tell application "Messages"
+    try
+      set s to 1st account whose service type = SMS and enabled is true
+      send theText to participant theNumber of s
+      return "sms"
+    end try
+    set s to 1st account whose service type = iMessage
+    send theText to participant theNumber of s
+    return "imessage"
+  end tell
+end run'''
+
+
+def text_ash(msg):
+    """Text Ash; returns how it went (never the number)."""
+    num = phone()
+    if not num:
+        return "no number (~/.secrets/ash-phone missing)"
+    try:
+        r = subprocess.run(["osascript", "-e", SEND, msg, num], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "Messages timed out"
+    if r.returncode:
+        return "failed: " + r.stderr.strip().replace(num, "<number>")[:200]
+    return "sent by " + r.stdout.strip()
+
+
+def notify(msg):
+    subprocess.run(["osascript", "-e", f'display notification {json.dumps(msg)} with title "mac mini" sound name "Sosumi"'],
+                   capture_output=True, timeout=20)
+
+
+def load():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(st):
+    STATE.write_text(json.dumps(st, indent=1))
+
+
+def hhmm(t):
+    return datetime.fromtimestamp(t).strftime("%H:%M")
+
+
+def step(st, res, now):
+    """Update state from one check; returns a message to send, or None."""
+    st["checked"] = now
+    if res is None:
+        st["laptop_offline"] = True
+        return None
+    st["laptop_offline"] = False
+    st["results"] = {k: {"ok": ok, "detail": d} for k, (ok, d) in res.items()}
+    down = [k for k, (ok, _) in res.items() if not ok]
+    fails = st.setdefault("fails", {})
+    for k in res:
+        if k in down:
+            f = fails.setdefault(k, {"n": 0, "since": now})
+            f["n"] += 1
+        else:
+            fails.pop(k, None)
+    alerting = sorted(k for k, f in fails.items() if f["n"] >= DOWN_AFTER)
+    if alerting:
+        last = st.get("alerted_at", 0)
+        if set(alerting) != set(st.get("alerted", [])) or now - last >= REPEAT_S:
+            st["alerted"], st["alerted_at"] = alerting, now
+            parts = [f"{k} (since {hhmm(fails[k]['since'])}, {res[k][1]})" for k in alerting]
+            return "URGENT from mgr: down on the mac mini: " + "; ".join(parts) + "."
+        return None
+    if st.get("alerted"):
+        was = ", ".join(st["alerted"])
+        st["alerted"], st["alerted_at"] = [], 0
+        return f"mgr: the mac mini is back: {was} answering again at {hhmm(now)}."
+    return None
+
+
+def main():
+    if "--test" in sys.argv:
+        print(text_ash("mgr: test text from the mac mini watcher. If you got this, alerts will reach you."))
+        return
+    if "--once" in sys.argv:
+        res = check()
+        print("laptop offline" if res is None else json.dumps(res, indent=1, ensure_ascii=False))
+        return
+    log("watching the mini")
+    while True:
+        st = load()
+        now = time.time()
+        try:
+            res = check()
+        except Exception as e:  # never die on a bad check
+            log(f"check failed: {e}")
+            res = {}
+        msg = step(st, res, now) if res != {} else None
+        if res is None and not st.get("_offline_logged"):
+            log("laptop offline; not checking")
+        st["_offline_logged"] = res is None
+        if res:
+            bad = [k for k, (ok, _) in res.items() if not ok]
+            if bad:
+                log("failing: " + ", ".join(f"{k} {res[k][1]}" for k in bad))
+        if msg:
+            how = text_ash(msg)
+            st["last_text"] = {"at": now, "text": msg, "result": how}
+            log(f"text: {msg} [{how}]")
+            notify(msg)
+        save(st)
+        time.sleep(max(5, EVERY - (time.time() - now)))
+
+
+if __name__ == "__main__":
+    main()
