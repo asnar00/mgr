@@ -58,7 +58,9 @@
   .brief .k-week { --k: var(--line); }
   .brief .tile.ask { cursor: pointer; position: relative; }
   .brief .tile.ask:hover { outline: 1px solid var(--k, var(--accent)); }
-  .brief .tile .to { display: inline-block; margin-top: 5px; font-size: 11px; color: var(--muted); }
+  .brief .tile .links { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; font-size: 11px; align-items: baseline; }
+  .brief .tile .to { color: var(--muted); }
+  .brief .tile .links a { text-decoration: none; } .brief .tile .links a:hover { text-decoration: underline; }
   .brief .tile.ask .to::after { content: " · click to answer"; }
   .brief .tile.done { opacity: .6; } .brief .tile.done .to::after { content: ""; }
   .brief .tile .said { margin-top: 5px; font-size: 12px; color: var(--ok); }
@@ -127,13 +129,17 @@ function brief(p) {
     for (const t of tiles) {
       // a trailing "[→ project]" names the agent an answer goes to: the card is clickable
       let text = t.text, to = null, a;
+      let link = null;  // "[↗ url]": where the detail is (a doc, a huddle)
+      if ((a = text.match(/\s*\[↗\s*(https?:\/\/[^\]\s]+)\]/))) { link = a[1]; text = text.replace(a[0], ""); }
       if ((a = text.match(/\s*\[→\s*([A-Za-z0-9_.-]+)\]\s*$/))) { to = a[1]; text = text.slice(0, a.index); }
       const m = text.match(/^\*\*([^*]+?):?\*\*:?\s*(.*)$/);
       const key = m ? m[1] : text.slice(0, 80), said = to && (p.answers || {})[key];
       h += `<div class="tile${to ? (said ? " done" : " ask") : ""}"${to ? ` data-to="${esc(to)}" data-item="${esc(key)}"` : ""}>` +
            (m ? `<b>${inline(m[1])}</b>${inline(m[2])}` : inline(text)) +
            (t.sub.length ? "<ul>" + t.sub.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>" : "") +
-           (to ? `<span class="to">→ ${esc(to)}</span>` : "") +
+           (to || link ? `<div class="links">` + (to ? `<span class="to">→ ${esc(to)}</span>` : "") +
+              (to ? `<a class="open" data-open="${esc(to)}" href="#">open ${esc(to)}'s chat</a>` : "") +
+              (link ? `<a class="doc" href="${esc(link)}" target="_blank">details ↗</a>` : "") + "</div>" : "") +
            (said ? `<div class="said">✓ you said: ${esc(said.text)}</div>` : "") + "</div>";
     }
     h += "</div></div>";
@@ -146,6 +152,13 @@ function brief(p) {
 // answering a card: click opens a box; Send types Ash's words into that agent's chat
 let BRIEF_DAY = "", editing = false;
 document.addEventListener("click", async ev => {
+  const op = ev.target.closest("a.open");
+  if (op) {  // show that agent's chat in miso
+    ev.preventDefault(); ev.stopPropagation();
+    fetch("/api/open", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({project: op.dataset.open})});
+    return;
+  }
+  if (ev.target.closest("a.doc")) return;
   const tile = ev.target.closest(".brief .tile.ask");
   if (!tile) return;
   if (ev.target.closest("button")) {

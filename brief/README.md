@@ -43,7 +43,10 @@ One or two sentences: the state of things, and the one thing that most needs Ash
   clickable, and Ash's words are typed into that agent's chat as
   `[Ash, answering a card in mgr's morning brief: "<title>"] <words>`. Answers are kept in
   brief/answers.json and shown on the card. Use it in other sections too, for anything
-  waiting on Ash.)
+  waiting on Ash. Every such card also gets an "open <project>'s chat" link, which selects
+  that project in miso, where its own ? or question card is. Add `[↗ url]` before the
+  `[→ …]` when the detail lives somewhere Ash can read (a huddle Files doc, a huddle page):
+  never write "seven decisions" without a way to see them.)
 
 ## People
 - Huddles with people other than Ash that moved, and anything owed to them.

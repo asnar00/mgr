@@ -406,13 +406,32 @@ class Handler(BaseHTTPRequestHandler):
         # /api/reply {project, item, text}: Ash answered a brief card; type it into that agent's
         # terminal through misod. Only from this page: same-origin JSON (a cross-site page can't
         # send that without a preflight this server never grants).
-        if self.path != "/api/reply":
+        if self.path not in ("/api/reply", "/api/open"):
             self.send_error(404)
             return
         origin = self.headers.get("Origin", "")
         if origin not in (f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}") or \
                 not self.headers.get("Content-Type", "").startswith("application/json"):
             self.send_error(403)
+            return
+        if self.path == "/api/open":  # {project}: show that agent's chat in miso
+            try:
+                project = str(json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 2000)))["project"])
+            except Exception:
+                self.send_error(400)
+                return
+            if project not in newapp.projects():
+                self.send_error(400, "unknown project")
+                return
+            try:
+                ok = bool(newapp.get("/project", name=project))
+            except Exception:
+                ok = False
+            body = json.dumps({"ok": ok}).encode()
+            self.send_response(200 if ok else 502)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
             return
         try:
             d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 20000)))
