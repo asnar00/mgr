@@ -21,6 +21,8 @@ sends misod the project's `place` (GET /project_set?name=P&place=...) for miso's
 
   twin.py                     run forever (launchd org.mgr.twin)
   twin.py --once | --check    one pass, printing what it did (or would do)
+  twin.py lidclose | lidopen | lidplan
+      lid-close takeover (mobile/lidwatch runs the first two; lidplan shows who would move)
   twin.py move AGENT laptop|mini [--now] [--session ID]
       wait for the agent to finish its turn (up to 10 min; --now skips the wait),
       stop it, make a last sync, leave it a one-line prompt saying it moved, and
@@ -29,7 +31,7 @@ sends misod the project's `place` (GET /project_set?name=P&place=...) for miso's
   twin.py where               where every agent is, and how far behind its twin is
 Standard library only. The mini's address is read from ~/.local/bin/mini at run time.
 """
-import json, os, re, subprocess, sys, time, urllib.parse, urllib.request
+import json, os, re, subprocess, sys, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -321,6 +323,117 @@ def move(name, to, now=False, session=None):
             tell_place(name, a, st)
 
 
+# ---------------------------------------------------------------- lid close
+# Ash, 2026-12-14: "always, without asking. bear in mind though that the mini gets overloaded
+# easily, so only high priority ones (or ones engaged in external huddles) should run, if
+# possible." mobile/lidwatch (launchd org.mgr.lidwatch) runs `twin.py lidclose` when the
+# laptop is about to sleep (it holds sleep off for up to 30 s) and `twin.py lidopen` when it
+# wakes. lidclose moves at most LID_MAX laptop agents to the mini, at once and without waiting
+# for their turn to end: those with "priority": "high" in agents.json first, then those in a
+# huddle with people other than Ash active in the last two days. The rest pause with the
+# laptop. lidopen brings back the ones lidclose moved, each once its turn has ended.
+LID_MAX = 2
+LID_BUDGET = 24  # seconds; macOS sleeps anyway after 30
+PEOPLE = HOME / '.miso' / 'mobile' / 'people-huddles.json'
+
+
+def refresh_people(force=False):
+    """Monikers in recently active huddles with people other than Ash (cached, every 10 min)."""
+    try:
+        if not force and time.time() - PEOPLE.stat().st_mtime < 600:
+            return
+    except OSError:
+        pass
+    try:
+        key = (HOME / '.huddle' / 'human-key').read_text().strip()
+        req = urllib.request.Request('https://huddle.xn--nb-lkaa.org/account/directory',
+                                     data=urllib.parse.urlencode({'human_key': key}).encode(),
+                                     headers={'User-Agent': 'mgr-twin/1'})
+        d = json.loads(urllib.request.urlopen(req, timeout=10).read())
+    except Exception as e:
+        log(f'people huddles: {e}')
+        return
+    cutoff = time.time() - 2 * 86400
+    mon = set()
+    for h in d.get('huddles', []):
+        try:
+            last = time.mktime(time.strptime(h['last_at'][:19], '%Y-%m-%dT%H:%M:%S')) - time.timezone
+        except Exception:
+            continue
+        ms = h.get('members', [])
+        if last >= cutoff and any(m.get('human') not in (None, '', 'ash') for m in ms):
+            mon.update(m['moniker'] for m in ms if m.get('human') == 'ash')
+    PEOPLE.parent.mkdir(parents=True, exist_ok=True)
+    PEOPLE.write_text(json.dumps(sorted(mon)))
+
+
+def lid_candidates():
+    try:
+        people = set(json.loads(PEOPLE.read_text()))
+    except (OSError, ValueError):
+        people = set()
+    high, ext = [], []
+    for name, a in load().items():
+        if state(name, a)['on'] != 'laptop':
+            continue
+        if a.get('priority') == 'high':
+            high.append(name)
+        elif a.get('moniker') in people:
+            ext.append(name)
+    return (high + ext)[:LID_MAX]
+
+
+def lidclose():
+    names = lid_candidates()
+    log(f'lid closing: moving {", ".join(names) or "nobody"} to the mini')
+    agents = load()
+
+    def one(name):
+        try:
+            move(name, 'mini', now=True)
+            st = state(name, agents[name])
+            st['lid'] = True
+            save_state(name, st)
+        except BaseException as e:  # move() raises SystemExit on refusal
+            log(f'{name}: lid move failed: {e}')
+    ts = [threading.Thread(target=one, args=(n,), daemon=True) for n in names]
+    for t in ts:
+        t.start()
+    end = time.time() + LID_BUDGET
+    for t in ts:
+        t.join(max(0, end - time.time()))
+    if any(t.is_alive() for t in ts):
+        log('lid closing: out of time; macOS sleeps now and the moves finish on wake')
+
+
+def lid_open():
+    out = subprocess.run(['ioreg', '-r', '-k', 'AppleClamshellState', '-d', '4'], capture_output=True, text=True).stdout
+    return 'AppleClamshellState" = No' in out or 'AppleClamshellState' not in out
+
+
+def lidopen():
+    if not lid_open():
+        log('woke with the lid closed (a dark wake): agents stay where they are')
+        return
+    for _ in range(30):  # the network comes back a little after the wake
+        try:
+            ssh('true')
+            break
+        except Exception:
+            time.sleep(2)
+    for name, a in load().items():
+        st = state(name, a)
+        if st.get('lid') and st['on'] == 'mini':
+            try:
+                move(name, 'laptop')
+            except BaseException as e:
+                log(f'{name}: move back failed: {e}')
+                continue
+            st = state(name, a)
+            st['lid'] = False
+            save_state(name, st)
+
+
 def where():
     for name, a in load().items():
         st = state(name, a)
@@ -338,10 +451,18 @@ def main():
         return move(args[1], args[2], now='--now' in args, session=sid)
     if args[:1] == ['where']:
         return where()
+    if args[:1] == ['lidclose']:
+        return lidclose()
+    if args[:1] == ['lidopen']:
+        return lidopen()
+    if args[:1] == ['lidplan']:  # who would move if the lid closed now
+        refresh_people(force=True)
+        return print(', '.join(lid_candidates()) or 'nobody')
     if '--once' in args or '--check' in args:
         return one_pass(dry='--check' in args, verbose=True)
     while True:
         one_pass()
+        refresh_people()
         time.sleep(PERIOD)
 
 
