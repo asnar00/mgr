@@ -15,7 +15,8 @@ when everything answers again it texts that too. Ash's number is ~/.secrets/ash-
 
   watch.py            run forever
   watch.py --once     one check, printed (no texts)
-  watch.py --test     send a test text now
+  watch.py --test     send a test text now (from this shell)
+  touch alert/test    the running watcher sends one (the process macOS must let use Messages)
 Standard library only.
 """
 import json
@@ -31,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 STATE = HERE / "state.json"
+TEST = HERE / "test"
 SITES = {  # name -> address; huddle, msg and nøøb are what people use most
     "irl": "https://irl.xn--nb-lkaa.org/",
     "unseen": "https://unseen.xn--nb-lkaa.org/",
@@ -192,6 +194,11 @@ def main():
     while True:
         st = load()
         now = time.time()
+        if TEST.exists():  # `touch alert/test`: a test text from this process, the one macOS must allow
+            TEST.unlink()
+            how = text_ash("mgr: test text from the mac mini watcher. If you got this, alerts will reach you.")
+            st["last_text"] = {"at": now, "text": "test", "result": how}
+            log(f"test text [{how}]")
         try:
             res = check()
         except Exception as e:  # never die on a bad check
