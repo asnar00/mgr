@@ -79,6 +79,20 @@ def ago(seconds):
 
 # ---------------------------------------------------------------- panels
 
+@panel("brief")
+def brief():
+    """The newest morning brief (brief/YYYY-MM-DD.md, written by mgr's agent; brief/README.md)."""
+    files = sorted((MGR / "brief").glob("20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].md"))
+    if not files:
+        return {"title": "Today", "status": "warn", "markdown": "No brief yet: the first comes on the next workday at 07:45."}
+    f = files[-1]
+    md = f.read_text()
+    old = f.stem != time.strftime("%Y-%m-%d")
+    return {"title": "Today" if not old else f"Brief of {f.stem}", "markdown": md,
+            "status": "warn" if old and time.localtime().tm_wday < 5 and time.localtime().tm_hour >= 10 else "ok",
+            "note": f"written {time.strftime('%H:%M', time.localtime(f.stat().st_mtime))}"}
+
+
 @panel("mac")
 def mac():
     boot = re.search(r"sec = (\d+)", sh("sysctl -n kern.boottime"))

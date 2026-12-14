@@ -25,3 +25,6 @@ mobile/twin.log
 alert/state.json
 alert/watch.log
 alert/test
+brief/data.json
+brief/20*.md
+brief/morning.log
