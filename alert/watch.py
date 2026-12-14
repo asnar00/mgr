@@ -37,6 +37,7 @@ SITES = {  # name -> address; huddle, msg and nøøb are what people use most
     "irl": "https://irl.xn--nb-lkaa.org/",
     "unseen": "https://unseen.xn--nb-lkaa.org/",
     "huddle": "https://huddle.xn--nb-lkaa.org/",
+    "id": "https://id.xn--nb-lkaa.org/healthz",
     "msg": "https://msg.xn--nb-lkaa.org/",
     "nøøb": "https://www.xn--nb-lkaa.org/",
 }
