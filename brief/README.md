@@ -64,4 +64,7 @@ One or two sentences: the state of things, and the one thing that most needs Ash
 - The mini, the watcher, mobile agents: one line unless something is wrong.
 ```
 
+A workstream with several decisions waiting on Ash can have its own section,
+`## <Name>: N decisions`, one card each, right after "Waiting on you".
+
 On Mondays add `## Last week` after "In short": what got done and decided, in a few lines.

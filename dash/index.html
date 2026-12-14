@@ -123,7 +123,7 @@ function brief(p) {
   if (lead) h += `<p class="lead">${inline(lead)}</p>`;
   for (const s of secs) {
     if (s === short) continue;
-    const k = KIND[s.name.toLowerCase()] || "open";
+    const k = KIND[s.name.toLowerCase()] || (/decision|waiting/i.test(s.name) ? "wait" : "open");
     h += `<div class="sec k-${k}"><h3>${esc(s.name)}<span class="n">${s.tiles.length ? "· " + s.tiles.length : ""}</span></h3><div class="tiles">`;
     const tiles = s.tiles.length ? s.tiles : (s.text.trim() ? [{text: s.text.trim(), sub: []}] : []);
     for (const t of tiles) {
