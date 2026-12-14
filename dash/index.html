@@ -40,9 +40,26 @@
   .md h1 { font-size: 15px; margin: 0 0 6px; } .md h2 { font-size: 14px; margin: 14px 0 4px; }
   .md p { margin: 6px 0; } .md ul { margin: 4px 0; padding-left: 18px; }
   a { color: var(--accent); }
+  /* the morning brief: one wide card, a section per row, each item a small card */
+  .brief .lead { font-size: 15px; margin: 0 0 4px; max-width: 70em; }
+  .brief .sec { margin-top: 16px; }
+  .brief .sec > h3 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .06em;
+                     text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .brief .sec > h3 .n { font-weight: 500; letter-spacing: 0; }
+  .brief .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--tile-w, 230px), 1fr)); gap: var(--tile-gap, 8px); }
+  .brief .tile { background: var(--bg); border-radius: 9px; padding: 9px 11px; border-left: 3px solid var(--k, var(--line));
+                 font-size: var(--tile-font, 13px); line-height: 1.4; }
+  .brief .tile b { display: block; font-size: 13px; margin-bottom: 2px; }
+  .brief .tile ul { margin: 4px 0 0; padding-left: 16px; }
+  .brief .tile li { margin: 2px 0; }
+  .brief .tile code { background: var(--card); border-radius: 4px; padding: 0 3px; font-size: 12px; }
+  .brief .k-wait { --k: var(--warn); } .brief .k-people { --k: var(--accent); } .brief .k-flight { --k: var(--ok); }
+  .brief .k-open { --k: var(--muted); } .brief .k-soon { --k: #9b6ee8; } .brief .k-health { --k: var(--ok); }
+  .brief .k-week { --k: var(--line); }
 </style>
 </head>
 <body>
+<script src="http://127.0.0.1:8651/tweaks.js?project=mgr"></script>
 <header><h1>mgr</h1><span class="when" id="when"></span></header>
 <main id="panels"></main>
 <script>
@@ -69,7 +86,44 @@ function markdown(src) {  // just enough for headings, paragraphs and lists
   return html + (list ? "</ul>" : "");
 }
 
+// The brief (brief/README.md's format): "# title", "## In short" as the lead, then each
+// "## Section" a row of tiles, one per top-level bullet; a bullet's leading **bold**
+// (up to its colon) is the tile's title, and indented bullets are a list inside it.
+const KIND = {"waiting on you": "wait", "people": "people", "in flight": "flight", "unresolved": "open",
+              "coming up": "soon", "health": "health", "last week": "week"};
+function brief(p) {
+  let title = "", lead = "", secs = [], sec = null, tile = null;
+  for (const line of p.markdown.split("\n")) {
+    let m;
+    if ((m = line.match(/^#\s+(.*)/))) title = m[1];
+    else if ((m = line.match(/^##\s+(.*)/))) { sec = {name: m[1], tiles: [], text: ""}; secs.push(sec); tile = null; }
+    else if (!sec) continue;
+    else if ((m = line.match(/^[-*]\s+(.*)/))) { tile = {text: m[1], sub: []}; sec.tiles.push(tile); }
+    else if ((m = line.match(/^\s+[-*]\s+(.*)/)) && tile) tile.sub.push(m[1]);
+    else if (line.trim()) { if (tile) tile.text += " " + line.trim(); else sec.text += " " + line.trim(); }
+  }
+  const short = secs.find(s => s.name.toLowerCase() === "in short");
+  lead = short ? short.text.trim() : "";
+  let h = `<div class="card wide brief"><h2><span class="dot ${p.status || ""}"></span>${esc(title || p.title)}</h2>`;
+  if (lead) h += `<p class="lead">${inline(lead)}</p>`;
+  for (const s of secs) {
+    if (s === short) continue;
+    const k = KIND[s.name.toLowerCase()] || "open";
+    h += `<div class="sec k-${k}"><h3>${esc(s.name)}<span class="n">${s.tiles.length ? "· " + s.tiles.length : ""}</span></h3><div class="tiles">`;
+    const tiles = s.tiles.length ? s.tiles : (s.text.trim() ? [{text: s.text.trim(), sub: []}] : []);
+    for (const t of tiles) {
+      const m = t.text.match(/^\*\*([^*]+?):?\*\*:?\s*(.*)$/);
+      h += `<div class="tile">${m ? `<b>${inline(m[1])}</b>${inline(m[2])}` : inline(t.text)}` +
+           (t.sub.length ? "<ul>" + t.sub.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>" : "") + "</div>";
+    }
+    h += "</div></div>";
+  }
+  if (p.note) h += `<div class="note">${inline(p.note)}</div>`;
+  return h + "</div>";
+}
+
 function render(p) {
+  if (p.name === "brief" && p.markdown && p.markdown.includes("\n## ")) return brief(p);
   let h = `<div class="card${WIDE.has(p.name) ? " wide" : ""}">`;
   h += `<h2><span class="dot ${p.status || ""}"></span>${esc(p.title)}</h2>`;
   if (p.rows) h += "<dl>" + p.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("") + "</dl>";
