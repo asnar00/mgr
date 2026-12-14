@@ -444,7 +444,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         sys.path.insert(0, str(MGR / "brief"))
         import morning  # noqa: E402  (its ws_send talks to misod)
-        prompt = f"[Ash, answering a card in mgr's morning brief: \"{item}\"] {text}".replace("\r", " ").replace("\n", " ")
+        card = str(d.get("card") or item)[:1200]
+        prompt = (f"[Ash, answering a card in mgr's morning brief. The card said: \"{card}\"] Ash's answer: {text}"
+                  ).replace("\r", " ").replace("\n", " ")
         try:
             morning.ws_send({"t": "pty_write", "project": project, "data": prompt})
             time.sleep(0.8)

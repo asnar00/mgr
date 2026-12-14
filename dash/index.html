@@ -134,7 +134,8 @@ function brief(p) {
       if ((a = text.match(/\s*\[→\s*([A-Za-z0-9_.-]+)\]\s*$/))) { to = a[1]; text = text.slice(0, a.index); }
       const m = text.match(/^\*\*([^*]+?):?\*\*:?\s*(.*)$/);
       const key = m ? m[1] : text.slice(0, 80), said = to && (p.answers || {})[key];
-      h += `<div class="tile${to ? (said ? " done" : " ask") : ""}"${to ? ` data-to="${esc(to)}" data-item="${esc(key)}"` : ""}>` +
+      const plain = text.replace(/\*\*|`/g, "").trim();
+      h += `<div class="tile${to ? (said ? " done" : " ask") : ""}"${to ? ` data-to="${esc(to)}" data-item="${esc(key)}" data-card="${esc(plain)}"` : ""}>` +
            (m ? `<b>${inline(m[1])}</b>${inline(m[2])}` : inline(text)) +
            (t.sub.length ? "<ul>" + t.sub.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>" : "") +
            (to || link ? `<div class="links">` + (to ? `<span class="to">→ ${esc(to)}</span>` : "") +
@@ -168,7 +169,7 @@ document.addEventListener("click", async ev => {
     ev.target.disabled = true;
     try {
       const r = await fetch("/api/reply", {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({project: tile.dataset.to, item: tile.dataset.item, text, day: BRIEF_DAY})});
+        body: JSON.stringify({project: tile.dataset.to, item: tile.dataset.item, card: tile.dataset.card, text, day: BRIEF_DAY})});
       if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.status);
       editing = false; refresh();
     } catch (e) {
