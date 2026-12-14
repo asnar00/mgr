@@ -71,6 +71,9 @@
                         background: var(--card); color: var(--ink); padding: 3px 10px; cursor: pointer; }
   .brief .tile button.send { background: var(--accent); color: #fff; border-color: var(--accent); }
   .brief .tile .err { color: var(--bad); font-size: 12px; }
+  .brief .sec > h3 button.cleardone { margin-left: auto; font: inherit; font-size: 11px; text-transform: none; letter-spacing: 0;
+                                       border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 6px;
+                                       padding: 1px 8px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -106,6 +109,11 @@ function markdown(src) {  // just enough for headings, paragraphs and lists
 // (up to its colon) is the tile's title, and indented bullets are a list inside it.
 const KIND = {"waiting on you": "wait", "people": "people", "in flight": "flight", "unresolved": "open",
               "coming up": "soon", "health": "health", "last week": "week"};
+function tkey(t) {  // a card's key: its bold title, else its first 80 characters (as in brief())
+  const text = t.text.replace(/\s*\[↗[^\]]*\]/, "").replace(/\s*\[→[^\]]*\]\s*$/, "");
+  const m = text.match(/^\*\*([^*]+?):?\*\*/);
+  return m ? m[1] : text.slice(0, 80);
+}
 function brief(p) {
   let title = "", lead = "", secs = [], sec = null, tile = null;
   for (const line of p.markdown.split("\n")) {
@@ -124,8 +132,11 @@ function brief(p) {
   for (const s of secs) {
     if (s === short) continue;
     const k = KIND[s.name.toLowerCase()] || (/decision|waiting/i.test(s.name) ? "wait" : "open");
-    h += `<div class="sec k-${k}"><h3>${esc(s.name)}<span class="n">${s.tiles.length ? "· " + s.tiles.length : ""}</span></h3><div class="tiles">`;
-    const tiles = s.tiles.length ? s.tiles : (s.text.trim() ? [{text: s.text.trim(), sub: []}] : []);
+    const tiles = (s.tiles.length ? s.tiles : (s.text.trim() ? [{text: s.text.trim(), sub: []}] : [])).filter(t => !(p.answers || {})[tkey(t)]?.cleared);
+    const anyDone = tiles.some(t => { const e = (p.answers || {})[tkey(t)]; return e && (e.done || e.text) && /\[→/.test(t.text); });
+    if (!tiles.length) continue;
+    h += `<div class="sec k-${k}"><h3>${esc(s.name)}<span class="n">· ${tiles.length}</span>` +
+         (anyDone ? `<button class="cleardone">clear done</button>` : "") + `</h3><div class="tiles">`;
     for (const t of tiles) {
       // a trailing "[→ project]" names the agent an answer goes to: the card is clickable
       let text = t.text, to = null, a;
@@ -133,15 +144,16 @@ function brief(p) {
       if ((a = text.match(/\s*\[↗\s*(https?:\/\/[^\]\s]+)\]/))) { link = a[1]; text = text.replace(a[0], ""); }
       if ((a = text.match(/\s*\[→\s*([A-Za-z0-9_.-]+)\]\s*$/))) { to = a[1]; text = text.slice(0, a.index); }
       const m = text.match(/^\*\*([^*]+?):?\*\*:?\s*(.*)$/);
-      const key = m ? m[1] : text.slice(0, 80), said = to && (p.answers || {})[key];
+      const key = m ? m[1] : text.slice(0, 80), said = to && (p.answers || {})[key] && ((p.answers || {})[key].text || (p.answers || {})[key].done) ? (p.answers || {})[key] : null;
       const plain = text.replace(/\*\*|`/g, "").trim();
       h += `<div class="tile${to ? (said ? " done" : " ask") : ""}"${to ? ` data-to="${esc(to)}" data-item="${esc(key)}" data-card="${esc(plain)}"` : ""}>` +
            (m ? `<b>${inline(m[1])}</b>${inline(m[2])}` : inline(text)) +
            (t.sub.length ? "<ul>" + t.sub.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>" : "") +
            (to || link ? `<div class="links">` + (to ? `<span class="to">→ ${esc(to)}</span>` : "") +
               (to ? `<a class="open" data-open="${esc(to)}" href="#">open ${esc(to)}'s chat</a>` : "") +
+              (to && !said ? `<a class="markdone" href="#">done</a>` : "") +
               (link ? `<a class="doc" href="${esc(link)}" target="_blank">details ↗</a>` : "") + "</div>" : "") +
-           (said ? `<div class="said">✓ you said: ${esc(said.text)}</div>` : "") + "</div>";
+           (said ? `<div class="said">✓ ${said.text ? "you said: " + esc(said.text) : "done"}</div>` : "") + "</div>";
     }
     h += "</div></div>";
   }
@@ -157,6 +169,16 @@ document.addEventListener("click", async ev => {
   if (op) {  // show that agent's chat in miso
     ev.preventDefault(); ev.stopPropagation();
     fetch("/api/open", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({project: op.dataset.open})});
+    return;
+  }
+  const post = (items, mark) => fetch("/api/done", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                     body: JSON.stringify({day: BRIEF_DAY, items, mark})}).then(() => { editing = false; refresh(); });
+  const md = ev.target.closest("a.markdone");
+  if (md) { ev.preventDefault(); ev.stopPropagation(); post([md.closest(".tile").dataset.item], true); return; }
+  const cd = ev.target.closest("button.cleardone");
+  if (cd) {
+    const items = [...cd.closest(".sec").querySelectorAll(".tile.done")].map(t => t.dataset.item);
+    if (items.length) post(items, false);
     return;
   }
   const doc = ev.target.closest("a.doc");

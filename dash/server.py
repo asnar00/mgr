@@ -406,13 +406,36 @@ class Handler(BaseHTTPRequestHandler):
         # /api/reply {project, item, text}: Ash answered a brief card; type it into that agent's
         # terminal through misod. Only from this page: same-origin JSON (a cross-site page can't
         # send that without a preflight this server never grants).
-        if self.path not in ("/api/reply", "/api/open"):
+        if self.path not in ("/api/reply", "/api/open", "/api/done"):
             self.send_error(404)
             return
         origin = self.headers.get("Origin", "")
         if origin not in (f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}") or \
                 not self.headers.get("Content-Type", "").startswith("application/json"):
             self.send_error(403)
+            return
+        if self.path == "/api/done":  # {day, items, mark?}: mark cards done ("mark") or clear them from view
+            try:
+                d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 20000)))
+                day = str(d["day"]); items = [str(x)[:300] for x in d["items"]][:100]
+                assert re.fullmatch(r"\d{4}-\d\d-\d\d", day)
+            except Exception:
+                self.send_error(400)
+                return
+            f = MGR / "brief/answers.json"
+            try:
+                answers = json.loads(f.read_text())
+            except (OSError, ValueError):
+                answers = {}
+            a = answers.setdefault(day, {})
+            for it in items:
+                e = a.setdefault(it, {"text": "", "at": time.time()})
+                e["done" if d.get("mark") else "cleared"] = True
+            f.write_text(json.dumps(answers, indent=1, ensure_ascii=False))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
             return
         if self.path == "/api/open":  # {project}: show that agent's chat in miso
             # {project}: show that agent's chat; {project, url}: open url in a new tab of that
