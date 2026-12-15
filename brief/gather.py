@@ -135,7 +135,9 @@ def mgr_state():
     mob = {}
     for f in (MISO / "mobile").glob("*.json"):
         try:
-            mob[f.stem] = json.loads(f.read_text()).get("on")
+            d = json.loads(f.read_text())
+            if isinstance(d, dict) and "on" in d:
+                mob[f.stem] = d["on"]
         except ValueError:
             pass
     out["mobile_agents"] = mob
