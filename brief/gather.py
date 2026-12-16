@@ -98,12 +98,20 @@ def summaries(days):
 
 def huddles(days):
     body = urllib.parse.urlencode({"human_key": human_key()}).encode()
+    def tries(url):  # the laptop's network is often still waking at 07:45: retry for ~1 min
+        for i in range(6):
+            try:
+                return get(url, body)
+            except Exception as e:
+                err = e
+                time.sleep(10)
+        raise err
     try:
-        needs = get(f"{HUDDLE}/account/needs", body).get("needs", [])
+        needs = tries(f"{HUDDLE}/account/needs").get("needs", [])
     except Exception as e:
         needs = [{"error": str(e)}]
     try:
-        d = get(f"{HUDDLE}/account/directory", body)
+        d = tries(f"{HUDDLE}/account/directory")
     except Exception as e:
         return needs, [{"error": str(e)}]
     cutoff = datetime.now(timezone.utc) - timedelta(days=days + 1)
@@ -152,7 +160,7 @@ def main():
             "huddles": hs, "summaries": summaries(days), "mgr": mgr_state()}
     (HERE / "data.json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
     print(f"{len(data['projects'])} projects, {len(hs)} huddles active in {days + 1} days "
-          f"({sum(1 for h in hs if h['people'])} with people), {len(needs)} needs, "
+          f"({sum(1 for h in hs if h.get('people'))} with people), {len(needs)} needs, "
           f"summaries for {len(data['summaries'])} projects -> brief/data.json")
 
 
