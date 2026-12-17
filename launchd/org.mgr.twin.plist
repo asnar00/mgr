@@ -7,6 +7,8 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
+  <!-- background class: the copying must never compete with sound playing on this Mac (2026-12-17) -->
+  <key>ProcessType</key><string>Background</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string></dict>
   <key>StandardOutPath</key><string>__HOME__/projects/mgr/mobile/twin.log</string>
   <key>StandardErrorPath</key><string>__HOME__/projects/mgr/mobile/twin.log</string>
