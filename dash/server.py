@@ -24,6 +24,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Calls to the mini share one connection with mobile/twin.py (ControlMaster): every fresh ssh
+# connection makes the mini's launchd start an sshd, and ~50 a minute helped stop its sshd
+# taking new ones on 2026-12-17. alert/watch.py keeps a fresh connection, to test exactly that.
+MINI_SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlMaster=auto",
+            "-o", f"ControlPath={Path.home()}/.ssh/cm-mgr-%C", "-o", "ControlPersist=300"]
+
 HERE = Path(__file__).resolve().parent
 MGR = HERE.parent
 PORT = int(os.environ.get("MGR_DASH_PORT") or 8700)  # another port only to try a copy
@@ -146,7 +152,7 @@ echo CLAUDES $(pgrep -x claude | wc -l)
 """
     t0 = time.time()
     try:  # the script goes over stdin, so no shell quoting to get wrong
-        out = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", MINI, "sh -s"],
+        out = subprocess.run([*MINI_SSH, MINI, "sh -s"],
                              input=script, capture_output=True, text=True, timeout=20).stdout.strip()
     except Exception:
         out = ""
@@ -289,7 +295,7 @@ def services():
     here = launchd_jobs(sh(["launchctl", "list"]))
     try:
         there = launchd_jobs(subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", MINI, "launchctl list"],
+            [*MINI_SSH, MINI, "launchctl list"],
             capture_output=True, text=True, timeout=20).stdout)
     except Exception:
         there = []

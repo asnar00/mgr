@@ -41,7 +41,13 @@ EXCLUDE = ['node_modules/', '.build/', 'build/', 'DerivedData/', 'dist/', '__pyc
            '.DS_Store', '*.pyc', '.venv/', 'venv/', '.git/fsmonitor--daemon/']
 STATE = HOME / '.miso' / 'mobile'
 MISO = f'http://127.0.0.1:{os.environ.get("MISO_PORT", "8720")}'
-SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10']
+# One shared connection (ControlMaster) for every ssh and rsync twin makes: each new ssh
+# connection makes the mini's launchd start a fresh sshd, and a pass every 10 s opening 4-5
+# of them per agent (~50 a minute) helped stop the mini's sshd taking new connections on
+# 2026-12-17. The socket lives in ~/.ssh (short path; %C is a hash of host, user and port).
+SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+       '-o', 'ControlMaster=auto', '-o', f'ControlPath={HOME}/.ssh/cm-mgr-%C', '-o', 'ControlPersist=300',
+       '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
 _rhome = {}
 
 
