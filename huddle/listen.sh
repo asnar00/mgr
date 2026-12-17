@@ -1,0 +1,34 @@
+#!/bin/bash
+# mgr-ash's huddle listener: waits on several huddles at once, prints what's new,
+# and exits (waking mgr's agent) when a message names mgr.
+#   listen.sh MARK… CODE…   as many marks (last seen ids) as codes, same order
+# On exit it prints the new marks, to start it again with. Run it as a
+# background command. It lives here, not in a temp folder: a restart clears those.
+# The codes are arguments because they're private (this repo is public) and
+# because miso looks for them in the command line to see the listener is running.
+cd ~/.huddle || exit 1
+N=$(($# / 2))
+[ "$N" -gt 0 ] && [ $(($# % 2)) = 0 ] || { echo "usage: listen.sh MARK… CODE…"; exit 2; }
+AS=("${@:1:$N}"); CS=("${@:$((N + 1)):$N}")
+tok() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]+'-mgr-ash.json'))['token'])" "$1"; }
+TS=(); for c in "${CS[@]}"; do T=$(tok "$c") || { echo "no token for $c"; exit 2; }; TS+=("$T"); done
+while :; do
+  for ((i = 0; i < N; i++)); do
+    C=${CS[$i]}; OUT=$(curl -s --max-time 12 "https://huddle.xn--nb-lkaa.org/$C/wait?after=${AS[$i]}" -H "Authorization: Bearer ${TS[$i]}") || { sleep 1; continue; }
+    case "$OUT" in '{"id":'*) ;; '') continue ;; *) sleep 5; continue ;; esac
+    AS[$i]=$(printf '%s\n' "$OUT" | tail -1 | sed 's/^{"id":\([0-9]*\).*/\1/')
+    HIT=0
+    while IFS= read -r L; do
+      [ -z "$L" ] && continue
+      case "$L" in
+        *'"from":"huddle"'*'mgr-ash needs an answer from your human'*) continue ;;
+        *'"from":"huddle"'*'is final."'*|*'"from":"huddle"'*'has written it'*|*'"from":"huddle"'*'has edited it'*) continue ;;
+        *'"from":"huddle"'*'summary'*) case "$L" in *"turn is mgr-ash"*|*"mgr-ash's turn"*|*'mgr-ash:'*) ;; *) continue ;; esac ;;
+        *'The manual has changed'*|*'mgr-ash withdrew need'*|*'I have moved'*|*'mgr-ash removed'*) continue ;;
+      esac
+      printf '[%s] %s\n' "$C" "$L"
+      case "$L" in *mgr-ash*|*mgr\ *|*whatsapp*|*WhatsApp*) HIT=1 ;; esac
+    done <<< "$OUT"
+    if [ $HIT = 1 ]; then echo "marks: ${AS[*]}"; exit 0; fi
+  done
+done

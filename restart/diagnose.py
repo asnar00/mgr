@@ -121,6 +121,8 @@ def diagnose():
                               if th.get("triggered") for fr in th.get("frames", [])[:8])
             webgpu = "WebGPU" in frames
             webkit[b.get("responsibleProc") or "?"].append((t, webgpu))
+        elif name.endswith("_resource.diag"):
+            continue  # a CPU, wakeups or disk-write budget notice, not a hang or a crash
         elif name.startswith("WindowServer"):
             windowserver.append(t)
         elif name.endswith(".ips"):
