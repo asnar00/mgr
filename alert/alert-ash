@@ -4,7 +4,8 @@
 # while he's away from the screen: a bank approval, an SMS code, a captcha. Always
 # alongside the miso card, since "queued" can't see whether it reached the phone.
 # One line, at most 400 characters. Never a secret, a code or a sign-in link.
-# Huddle allows one every 20 s per sender, 40 an hour in all. Exit 0 = queued.
+# Huddle merges the same text from one sender within 2 min, and holds a sender for 5 min
+# after more than 10 in a minute. Exit 0 = queued or merged.
 set -uo pipefail
 FROM=""
 if [ "${1:-}" = "--from" ]; then FROM=$2; shift 2; fi
@@ -19,5 +20,6 @@ OUT=$(curl -s --max-time 15 https://huddle.xn--nb-lkaa.org/account/alert \
   --data-urlencode "from=$FROM" --data-urlencode "text=$TEXT")
 case "$OUT" in
   *'"queued":true'*) echo "alert-ash: queued for Ash's phone"; exit 0 ;;
+  *'"merged":true'*) echo "alert-ash: merged with the same alert sent in the last 2 minutes"; exit 0 ;;
   *) echo "alert-ash: not sent: ${OUT:-no answer from huddle}" >&2; exit 1 ;;
 esac
