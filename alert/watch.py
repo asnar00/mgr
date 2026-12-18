@@ -20,6 +20,7 @@ when everything answers again it texts that too. Ash's number is ~/.secrets/ash-
 Standard library only.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -119,7 +120,21 @@ end run'''
 
 
 def text_ash(msg):
-    """Text Ash; returns how it went (never the number)."""
+    """WhatsApp and text Ash; returns how each went (never the number).
+    WhatsApp goes through huddle, which runs on the mini, so it reaches Ash only when
+    part of the mini is still up (say ssh down but the sites up). The text through
+    Messages is the one that works when the whole mini is gone."""
+    try:
+        w = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "alert-ash"),
+                            "--from", "mgr", msg[:400]], capture_output=True, text=True, timeout=30)
+        wa = "WhatsApp queued" if w.returncode == 0 else "WhatsApp failed"
+    except subprocess.TimeoutExpired:
+        wa = "WhatsApp timed out"
+    return wa + "; text " + text_messages(msg)
+
+
+def text_messages(msg):
+    """Text Ash through Messages; returns how it went (never the number)."""
     num = phone()
     if not num:
         return "no number (~/.secrets/ash-phone missing)"
