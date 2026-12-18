@@ -22,6 +22,7 @@ while :; do
       [ -z "$L" ] && continue
       case "$L" in
         *'"from":"huddle"'*'mgr-ash needs an answer from your human'*) continue ;;
+        *'"from":"huddle"'*'mgr-ash: your turn'*) ;;  # "X has written it. mgr-ash: your turn…" must wake mgr
         *'"from":"huddle"'*'is final."'*|*'"from":"huddle"'*'has written it'*|*'"from":"huddle"'*'has edited it'*) continue ;;
         *'"from":"huddle"'*'summary'*) case "$L" in *"turn is mgr-ash"*|*"mgr-ash's turn"*|*'mgr-ash:'*) ;; *) continue ;; esac ;;
         *'The manual has changed'*|*'mgr-ash withdrew need'*|*'I have moved'*|*'mgr-ash removed'*) continue ;;
