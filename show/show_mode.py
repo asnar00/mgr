@@ -9,7 +9,8 @@
 
 Why: on 17 Dec, macOS rearranged the audio devices whenever an app opened the mic (a WhatsApp
 call, 19:15 and 20:01), and the sound dropped for up to 0.6 s. So nothing that can open the mic
-runs during a set. The show goes out through an external soundcard (no Dante), so Dante's apps
+runs during a set. miso does its own part: while ~/.miso/show-mode exists it refuses
+camera and mic to every tab, and reloads any tab that had them. The show goes out through an external soundcard (no Dante), so Dante's apps
 and Kii Volume (which only feeds Dante) are quit too.
 
 Apps quit by "on" are not reopened by "off": Ash is removing the problem apps from the show
@@ -212,6 +213,8 @@ def off():
     posted = post("All agents: mgr-ash. **Show mode is off.** Carry on as normal.")
     print("show mode OFF: restarted " + (", ".join(st.get("paused", [])) or "nothing")
           + "; alert sounds back; " + ("agents told." if posted else "couldn't post to the forum."))
+    print("Calls in miso's tabs: miso refused the mic during the set, and Chromium remembers that per site\n"
+          "until miso's window restarts. Restart miso's window to make calls there again.")
     if st.get("quit"):
         print("Not reopened (open them yourself if you want them): " + ", ".join(st["quit"]))
     return 0
