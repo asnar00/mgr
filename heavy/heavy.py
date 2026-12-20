@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""heavy: one shared answer to "may I run heavy work on this laptop now?" (Ash, 2026-12-20:
+computer time without asking him; the laptop is both workshop and instrument).
+
+  heavy ok                 exit 0 "yes", or exit 1 "no: <why>". Changes nothing.
+  heavy run [--why TEXT] -- CMD [ARGS...]
+                           wait until the laptop is free, then run CMD at background priority, one heavy
+                           job at a time across all agents (the others queue). If the laptop stops being
+                           free mid-run (a set, a demo, the room going live), CMD's process group is paused
+                           (SIGSTOP) and resumed (SIGCONT) when it's free again. Exits with CMD's status.
+  heavy status             what's running, what's waiting, and whether the laptop is free.
+
+"Not free" means any of:
+  - show mode: ~/.miso/show-mode exists (show-mode on, around a set);
+  - a demo hold: `demo-hold status` exits 0 (demo-hold on [min] [why]; it always ends by itself);
+  - Frankie or the room is live: http://127.0.0.1:5181/pad/status has ftr.connected true.
+Heavy work is anything that takes many cores or the GPU for more than a few seconds: builds, whole test
+runs, analysis (demucs, SAM, Flamingo, separators), headless GPU tests, model downloads that fill the disk.
+Agents use this instead of asking Ash for a go to "borrow the GPU" or "run it while Frankie isn't playing".
+State: ~/.heavy/ (lock, queue). Log: ~/.heavy/log.
+"""
+import json, os, signal, subprocess, sys, time, urllib.request
+
+HOME = os.path.expanduser("~")
+D = os.path.join(HOME, ".heavy")
+LOCK = os.path.join(D, "lock")      # a folder: made atomically; holds info.json
+QUEUE = os.path.join(D, "queue")    # one file per waiter: <time>-<pid>.json
+LOG = os.path.join(D, "log")
+POLL = 15
+
+
+def log(msg):
+    os.makedirs(D, exist_ok=True)
+    with open(LOG, "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+
+
+def why_not():
+    """None if the laptop is free for heavy work, else the reason."""
+    if os.path.exists(os.path.join(HOME, ".miso", "show-mode")):
+        return "show mode"
+    dh = os.path.join(HOME, ".local", "bin", "demo-hold")
+    if os.path.exists(dh):
+        try:
+            r = subprocess.run([dh, "status"], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                return "demo hold: " + r.stdout.strip()
+        except Exception:
+            pass
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:5181/pad/status", timeout=3) as r:
+            if (json.load(r).get("ftr") or {}).get("connected"):
+                return "Frankie / the room is live (ftr.connected)"
+    except Exception:
+        pass
+    return None
+
+
+def alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False  # kill(0) would signal our own group and look alive
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def holder():
+    try:
+        info = json.load(open(os.path.join(LOCK, "info.json")))
+    except Exception:
+        return None
+    return info if alive(info.get("pid", 0)) else None
+
+
+def take_lock(info):
+    os.makedirs(D, exist_ok=True)
+    try:
+        os.mkdir(LOCK)
+    except FileExistsError:
+        if holder() is not None:
+            return False
+        # a dead holder: take its lock over (overwrite, never delete by variable)
+    with open(os.path.join(LOCK, "info.json"), "w") as f:
+        json.dump(info, f)
+    return True
+
+
+def release_lock():
+    try:
+        with open(os.path.join(LOCK, "info.json"), "w") as f:
+            json.dump({"pid": 0}, f)  # a free lock: pid 0 is never alive
+    except Exception:
+        pass
+
+
+def waiters():
+    os.makedirs(QUEUE, exist_ok=True)
+    out = []
+    for n in sorted(os.listdir(QUEUE)):
+        p = os.path.join(QUEUE, n)
+        try:
+            w = json.load(open(p))
+        except Exception:
+            continue
+        if w.get("pid") and alive(w["pid"]):
+            out.append((n, w))
+    return out
+
+
+def first_in_line(me):
+    ws = waiters()
+    return bool(ws) and ws[0][0] == me
+
+
+def run(why, cmd):
+    os.makedirs(QUEUE, exist_ok=True)
+    me = f"{time.time():.3f}-{os.getpid()}.json"
+    info = {"pid": os.getpid(), "cmd": " ".join(cmd)[:200], "why": why, "cwd": os.getcwd(),
+            "since": time.strftime("%H:%M:%S")}
+    qfile = os.path.join(QUEUE, me)
+    with open(qfile, "w") as f:
+        json.dump(info, f)
+    said = None
+    try:
+        while True:
+            reason = why_not()
+            h = holder()
+            if reason is None and h is None and first_in_line(me) and take_lock(info):
+                break
+            msg = reason or (f"busy with {h['cmd']}" if h else "waiting my turn")
+            if msg != said:
+                print(f"heavy: waiting ({msg})", file=sys.stderr, flush=True)
+                said = msg
+            time.sleep(POLL)
+    finally:
+        with open(qfile, "w") as f:
+            json.dump({"pid": 0}, f)  # leave the queue (a dead entry is skipped)
+    log(f"start {info['cmd']} ({why})")
+    # background priority: low CPU priority and the background QoS (efficiency cores, throttled I/O)
+    p = subprocess.Popen(["taskpolicy", "-b", "nice", "-n", "19"] + cmd, start_new_session=True)
+    paused = False
+    try:
+        while p.poll() is None:
+            try:
+                p.wait(timeout=POLL)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            reason = why_not()
+            if reason and not paused:
+                os.killpg(p.pid, signal.SIGSTOP)
+                paused = True
+                log(f"paused {info['cmd']}: {reason}")
+                print(f"heavy: paused ({reason})", file=sys.stderr, flush=True)
+            elif not reason and paused:
+                os.killpg(p.pid, signal.SIGCONT)
+                paused = False
+                log(f"resumed {info['cmd']}")
+                print("heavy: resumed", file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        os.killpg(p.pid, signal.SIGCONT)
+        os.killpg(p.pid, signal.SIGTERM)
+        p.wait()
+    finally:
+        release_lock()
+    log(f"end {info['cmd']} -> {p.returncode}")
+    return p.returncode
+
+
+def status():
+    r = why_not()
+    print("laptop:", "free" if r is None else "not free: " + r)
+    h = holder()
+    print("running:", f"{h['cmd']} (since {h['since']}, {h.get('why') or 'no reason given'})" if h else "nothing")
+    for _, w in waiters():
+        print(f"waiting: {w['cmd']} (since {w['since']}, {w.get('why') or ''})")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip()); return 0
+    if a[0] == "ok":
+        r = why_not()
+        print("yes" if r is None else "no: " + r)
+        return 0 if r is None else 1
+    if a[0] == "status":
+        status(); return 0
+    if a[0] == "run":
+        a = a[1:]
+        why = ""
+        if a[:1] == ["--why"]:
+            why, a = a[1], a[2:]
+        if a[:1] == ["--"]:
+            a = a[1:]
+        if not a:
+            print("usage: heavy run [--why TEXT] -- CMD [ARGS...]", file=sys.stderr); return 2
+        return run(why, a)
+    print("usage: heavy ok | run [--why TEXT] -- CMD... | status", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
