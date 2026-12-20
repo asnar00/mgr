@@ -424,7 +424,15 @@ class Handler(BaseHTTPRequestHandler):
                 principles = (MGR / "steward/principles.md").read_text()
             except OSError:
                 principles = ""
-            body = json.dumps({"delegations": recs[::-1], "principles": principles}, ensure_ascii=False).encode()
+            decisions = []
+            try:
+                for line in (MGR / "steward/decisions.jsonl").read_text().splitlines():
+                    if line.strip():
+                        decisions.append(json.loads(line))
+            except (OSError, ValueError):
+                pass
+            body = json.dumps({"delegations": recs[::-1], "decisions": decisions[::-1][:200], "principles": principles},
+                              ensure_ascii=False).encode()
             ctype = "application/json; charset=utf-8"
         elif self.path.split("?")[0] in ("/project-tree", "/project-tree/"):
             body, ctype = (HERE / "tree.html").read_bytes(), "text/html; charset=utf-8"
