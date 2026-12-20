@@ -14,6 +14,13 @@ TEXT="$*"
 if [ -z "$FROM" ]; then  # the calling project's name, e.g. music
   FROM=${MISO_PROJECT:-$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")}
 fi
+# Ash at the laptop (typed there in the last 5 minutes: ~/.miso/presence.json, kept by miso's waker
+# on both machines; missing or over 3 minutes old counts as away): no WhatsApp, the miso card is
+# enough (Ash, 2026-12-20). --even-here as the first argument sends anyway.
+if [ "${1:-}" = "--even-here" ]; then shift; TEXT="$*"
+elif /usr/bin/python3 -c 'import json,os,sys,time; p=json.load(open(os.path.expanduser("~/.miso/presence.json"))); sys.exit(0 if p.get("at_laptop") and time.time()-p.get("updated",0)<180 else 1)' 2>/dev/null; then
+  echo "alert-ash: not sent: Ash is at the laptop now, so the miso card is enough. Sent by WhatsApp only once he has been away 5 minutes; if it still needs him then, send it again."; exit 0
+fi
 [ ${#TEXT} -le 400 ] || { echo "alert-ash: at most 400 characters (this is ${#TEXT})" >&2; exit 2; }
 OUT=$(curl -s --max-time 15 https://huddle.xn--nb-lkaa.org/account/alert \
   --data-urlencode "human_key@$HOME/.huddle/human-key" \
