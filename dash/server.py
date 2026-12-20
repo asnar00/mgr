@@ -399,6 +399,12 @@ class Handler(BaseHTTPRequestHandler):
                     "font:14px -apple-system,system-ui,sans-serif;color:#888;background:Canvas}</style></head>"
                     f"<body><div>{msg}</div></body></html>").encode()
             ctype = "text/html; charset=utf-8"
+        elif self.path.split("?")[0] == "/api/tree":
+            import tree
+            body = unpuny(json.dumps(tree.gather(newapp.state(), MINI_SSH + [MINI]), ensure_ascii=False)).encode()
+            ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] in ("/project-tree", "/project-tree/"):
+            body, ctype = (HERE / "tree.html").read_bytes(), "text/html; charset=utf-8"
         elif self.path in ("/", "/index.html"):
             body, ctype = (HERE / "index.html").read_bytes(), "text/html; charset=utf-8"
         else:

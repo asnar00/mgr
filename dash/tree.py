@@ -1,0 +1,140 @@
+"""The project tree (Ash, 2026-12-20: "some way to keep track of the sprawling project tree (projects with
+subprojects with subprojects) and their progress / issues / questions"), served by the dashboard at
+/project-tree, its data at /api/tree.
+
+Each agent keeps `.mgr/status.md` in its project folder (format: front matter `parent:` and `updated:`, then
+`## Now`, `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; asked for in the
+forum, #669). Projects come from miso's state (folder and machine); laptop files are read directly, the
+mini's in one ssh call over the shared connection, cached for a minute. A project's place in the tree is
+its status file's `parent:`, else miso's `ui.parents`, else the top. Subprojects listed in a status file
+that aren't projects of their own become leaves under it.
+"""
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+SECTIONS = {"now": "now", "subprojects": "subprojects", "issues": "issues", "questions for ash": "questions"}
+_mini = {"t": 0, "files": {}, "err": ""}
+_lock = threading.Lock()
+
+
+def parse(text):
+    """status.md -> {parent, updated, now, subprojects, issues, questions}"""
+    out = {"parent": "", "updated": "", "now": [], "subprojects": [], "issues": [], "questions": []}
+    m = re.match(r"\s*---\n(.*?)\n---\n", text, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            k, _, v = line.partition(":")
+            if k.strip() in ("parent", "updated"):
+                out[k.strip()] = v.strip()
+        text = text[m.end():]
+    cur = None
+    for line in text.splitlines():
+        h = re.match(r"##\s+(.*)", line)
+        if h:
+            cur = SECTIONS.get(h.group(1).strip().lower())
+            continue
+        b = re.match(r"\s*[-*]\s+(.*)", line)
+        if cur and b:
+            item = b.group(1).strip()
+            if item.lower() not in ("none", "nothing", "(none)", "nothing."):
+                out[cur].append(item)
+        elif cur and line.strip() and out[cur] and line.startswith("  "):
+            out[cur][-1] += " " + line.strip()  # a wrapped bullet
+    if out["parent"].lower() in ("none", "-", ""):
+        out["parent"] = ""
+    return out
+
+
+def mini_files(ssh, paths):
+    """{path: text} for the mini's status files; one ssh call, cached 60 s, fetched in the background."""
+    def fetch():
+        script = "for p in " + " ".join(f"'{p}'" for p in paths) + \
+                 "; do f=\"${p/#\\~/$HOME}/.mgr/status.md\"; [ -f \"$f\" ] && { echo \"@@@ $p\"; cat \"$f\"; }; done; true"
+        try:
+            r = subprocess.run(ssh + ["bash", "-s"], input=script, capture_output=True, text=True, timeout=20)
+            files, cur = {}, None
+            for line in r.stdout.splitlines(keepends=True):
+                if line.startswith("@@@ "):
+                    cur = line[4:].strip()
+                    files[cur] = ""
+                elif cur:
+                    files[cur] += line
+            with _lock:
+                _mini.update(t=time.time(), files=files, err="" if r.returncode == 0 else r.stderr.strip()[-200:])
+        except Exception as e:
+            with _lock:
+                _mini.update(t=time.time(), err=str(e))
+    with _lock:
+        stale = time.time() - _mini["t"] > 60
+        if stale:
+            _mini["t"] = time.time()  # one fetch at a time
+    if stale:
+        threading.Thread(target=fetch, daemon=True).start()
+    with _lock:
+        return dict(_mini["files"]), _mini["err"]
+
+
+def gather(state, ssh):
+    projects = state.get("projects", [])
+    parents = (state.get("ui") or {}).get("parents") or {}
+    mini_paths = [p["path"] for p in projects if p.get("host") == "mini" and p.get("path")]
+    mfiles, merr = mini_files(ssh, mini_paths) if mini_paths else ({}, "")
+    nodes = {}
+    for p in projects:
+        name, host, path = p.get("name"), p.get("host") or "laptop", p.get("path") or ""
+        if name == "web":
+            continue
+        text = None
+        if host == "mini":
+            text = mfiles.get(path)
+        else:
+            f = Path(os.path.expanduser(path)) / ".mgr" / "status.md"
+            if f.is_file():
+                text = f.read_text(errors="replace")
+        st = parse(text) if text else None
+        nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown",
+                       "status": st, "parent": (st or {}).get("parent") or parents.get(name, ""),
+                       "children": [], "kind": "project"}
+    roots = []
+    for n in nodes.values():
+        par = n["parent"]
+        if par and par in nodes and par != n["name"]:
+            nodes[par]["children"].append(n)
+        else:
+            if par and par not in nodes:
+                n["parent_missing"] = par
+            roots.append(n)
+    # subprojects that aren't projects of their own become leaves
+    for n in list(nodes.values()):
+        for line in (n["status"] or {}).get("subprojects", []):
+            nm, _, rest = line.partition(":")
+            nm = nm.strip().strip("*`")
+            if nm in nodes:
+                continue
+            n["children"].append({"name": nm, "kind": "sub", "line": rest.strip(), "children": []})
+
+    def roll(n):
+        st = n.get("status") or {}
+        own_q, own_i = len(st.get("questions", [])), len(st.get("issues", []))
+        q, i = own_q, own_i
+        for c in n["children"]:
+            cq, ci = roll(c)
+            q, i = q + cq, i + ci
+        n["q"], n["i"] = q, i
+        return q, i
+
+    order = {nm: k for k, nm in enumerate(p.get("name") for p in projects)}
+    def sort(ns):
+        ns.sort(key=lambda n: (n["kind"] != "project", order.get(n["name"], 999)))
+        for n in ns:
+            sort(n["children"])
+    for r in roots:
+        roll(r)
+    sort(roots)
+    return {"made": time.strftime("%H:%M:%S"), "roots": roots, "mini_error": merr,
+            "missing": sorted(n["name"] for n in nodes.values() if not n["status"])}

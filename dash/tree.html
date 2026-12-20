@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>project tree</title>
+<style>
+  :root { color-scheme: light dark;
+    --bg: #fafaf8; --fg: #1d1d1f; --dim: #86868b; --line: #e3e3e0; --card: #fff;
+    --q: #0a66d8; --qbg: #e8f1fd; --i: #c2410c; --ibg: #fdf0e8; --ok: #2f9e44; }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg: #161617; --fg: #f2f2f2; --dim: #8e8e93; --line: #2c2c2e; --card: #1e1e20;
+    --q: #5aa2ff; --qbg: #16263b; --i: #ff9a5c; --ibg: #3a2416; --ok: #51cf66; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line);
+    padding: 14px 22px 10px; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .meta { color: var(--dim); font-size: 12px; }
+  .totals { display: flex; gap: 8px; margin-left: auto; }
+  .filters { display: flex; gap: 6px; }
+  button.f { border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 999px;
+    padding: 3px 11px; font: inherit; font-size: 12px; cursor: pointer; }
+  button.f.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  main { padding: 14px 22px 60px; max-width: 1100px; }
+  details { margin: 0; }
+  details > summary { list-style: none; cursor: pointer; }
+  details > summary::-webkit-details-marker { display: none; }
+  .node { border-left: 1px solid var(--line); margin-left: 9px; padding-left: 14px; }
+  .root > .node { border-left: none; margin-left: 0; padding-left: 0; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+  .tw { width: 12px; color: var(--dim); font-size: 10px; transition: transform .12s; flex: none; }
+  details[open] > summary .tw { transform: rotate(90deg); }
+  .leafdot { width: 12px; text-align: center; color: var(--dim); flex: none; }
+  .name { font-weight: 600; }
+  .sub .name { font-weight: 500; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; opacity: .6; }
+  .dot.working { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+  .host { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+  .badge { font-size: 11px; font-weight: 650; border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  .badge.q { color: var(--q); background: var(--qbg); }
+  .badge.i { color: var(--i); background: var(--ibg); }
+  .line { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .stale { font-size: 11px; color: var(--i); }
+  .none { font-size: 11px; color: var(--dim); font-style: italic; }
+  .body { margin: 2px 0 8px 20px; display: grid; gap: 6px; }
+  .sec { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  .sec h3 { margin: 0 0 3px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 600; }
+  .sec.questions { border-color: color-mix(in srgb, var(--q) 45%, var(--line)); }
+  .sec.questions h3 { color: var(--q); }
+  .sec.issues { border-color: color-mix(in srgb, var(--i) 45%, var(--line)); }
+  .sec.issues h3 { color: var(--i); }
+  .sec ul { margin: 0; padding-left: 18px; }
+  .sec li { margin: 2px 0; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: color-mix(in srgb, var(--fg) 7%, transparent);
+    padding: 0 4px; border-radius: 4px; }
+  .foot { color: var(--dim); font-size: 12px; margin-top: 22px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Project tree</h1>
+  <span class="meta" id="meta">loading…</span>
+  <div class="filters">
+    <button class="f on" data-f="all">all</button>
+    <button class="f" data-f="q">questions for Ash</button>
+    <button class="f" data-f="i">issues</button>
+  </div>
+  <div class="totals" id="totals"></div>
+</header>
+<main id="tree"></main>
+<script>
+const $ = (s, e = document) => e.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+let filter = "all";
+const openState = JSON.parse(localStorage.getItem("tree-open") || "{}");
+
+function daysOld(d) {
+  if (!d) return null;
+  const t = Date.parse(d + "T12:00:00Z");
+  return isNaN(t) ? null : Math.floor((Date.now() - t) / 864e5);
+}
+
+function sec(cls, title, items) {
+  if (!items || !items.length) return "";
+  return `<div class="sec ${cls}"><h3>${title}</h3><ul>${items.map(x => `<li>${md(x)}</li>`).join("")}</ul></div>`;
+}
+
+function node(n, path) {
+  const id = path + "/" + n.name;
+  const st = n.status || {};
+  const kids = n.children || [];
+  const hasBody = n.kind === "project" && (st.now?.length || st.issues?.length || st.questions?.length);
+  const expandable = kids.length || hasBody;
+  const badges = (n.q ? `<span class="badge q">${n.q} ?</span>` : "") + (n.i ? `<span class="badge i">${n.i} issue${n.i > 1 ? "s" : ""}</span>` : "");
+  let right = "";
+  if (n.kind === "sub") right = `<span class="line">${md(n.line || "")}</span>`;
+  else if (!n.status) right = `<span class="none">no status yet</span>`;
+  else {
+    const age = daysOld(st.updated);
+    right = `<span class="line">${md((st.now || [])[0] || "")}</span>` + (age !== null && age >= 3 ? `<span class="stale">${age} days old</span>` : "");
+  }
+  const head = `<div class="row">${expandable ? '<span class="tw">▶</span>' : '<span class="leafdot">·</span>'}`
+    + (n.kind === "project" ? `<span class="dot ${esc(n.agent)}" title="agent: ${esc(n.agent)}"></span>` : "")
+    + `<span class="name">${esc(n.name)}</span>`
+    + (n.kind === "project" && n.host === "mini" ? '<span class="host">mini</span>' : "")
+    + badges + right + `</div>`;
+  const body = hasBody ? `<div class="body">${sec("questions", "Questions for Ash", st.questions)}${sec("issues", "Issues", st.issues)}${sec("now", "Now", st.now)}</div>` : "";
+  const inner = body + kids.map(k => node(k, id)).join("");
+  const cls = `node ${n.kind}` + (filter === "q" && !n.q ? " hidden" : "") + (filter === "i" && !n.i ? " hidden" : "");
+  if (!expandable) return `<div class="${cls}">${head}</div>`;
+  const open = filter !== "all" ? true : (openState[id] ?? false);
+  return `<div class="${cls}"><details data-id="${esc(id)}" ${open ? "open" : ""}><summary>${head}</summary>${inner}</details></div>`;
+}
+
+async function load() {
+  try {
+    const d = await (await fetch("/api/tree", { cache: "no-store" })).json();
+    let q = 0, i = 0;
+    d.roots.forEach(r => { q += r.q; i += r.i; });
+    $("#totals").innerHTML = (q ? `<span class="badge q">${q} questions for Ash</span>` : "") + (i ? `<span class="badge i">${i} issues</span>` : "");
+    $("#meta").textContent = `updated ${d.made}` + (d.mini_error ? ` · mini: ${d.mini_error}` : "");
+    $("#tree").innerHTML = `<div class="root">${d.roots.map(r => node(r, "")).join("")}</div>`
+      + (d.missing.length ? `<p class="foot">No status file yet: ${d.missing.map(esc).join(", ")}. Each agent keeps <code>.mgr/status.md</code> in its project.</p>` : "");
+    document.querySelectorAll("details[data-id]").forEach(el => el.addEventListener("toggle", () => {
+      if (filter !== "all") return;
+      openState[el.dataset.id] = el.open; localStorage.setItem("tree-open", JSON.stringify(openState));
+    }));
+  } catch (e) { $("#meta").textContent = "couldn't load: " + e; }
+}
+document.querySelectorAll("button.f").forEach(b => b.onclick = () => {
+  filter = b.dataset.f;
+  document.querySelectorAll("button.f").forEach(x => x.classList.toggle("on", x === b));
+  load();
+});
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
