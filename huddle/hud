@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""hud: mgr-ash's huddle chores as one command, so they're never typed by hand (Ash, 2026-12-20:
+"repeated actions should result in scripts", after a listener was started wrongly by hand).
+
+  hud listen                 run the listener (listen.sh) with the saved marks and codes. Run it as a
+                             background command (run_in_background), never with &. It saves marks as it goes.
+  hud read NAME [N]          print what's new in a huddle since my mark (or after N), full text, and move
+                             the mark there (this is also what tells huddle my place, for miso's "behind").
+  hud send NAME              post stdin (a heredoc) as mgr-ash; prints the reply ({"id":…}).
+  hud summary NAME DAY       print that day's summary: step, whose turn, text.
+  hud summary NAME DAY --same       post it back unchanged (my agreement).
+  hud summary NAME DAY --post FILE  post FILE ('-' for stdin) as the whole text.
+  hud marks                  the saved marks.
+  hud add CODE [MARK]        listen to another huddle (token file ~/.huddle/CODE-mgr-ash.json must exist).
+  hud drop NAME              stop listening to one.
+
+NAME is any unique start of a code (forum, music, framework, …). The codes and marks live in
+~/.huddle/mgr-ash-listen.json, never in this repo (it's public and the codes are private).
+"""
+import json, os, subprocess, sys, urllib.request
+
+H = os.path.expanduser("~/.huddle")
+STATE = os.path.join(H, "mgr-ash-listen.json")
+BASE = "https://huddle.xn--nb-lkaa.org"
+LISTEN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "listen.sh")
+
+
+def load():
+    try:
+        return json.load(open(STATE))
+    except FileNotFoundError:
+        return {"marks": {}}
+
+
+def save(st):
+    with open(STATE + ".tmp", "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(STATE + ".tmp", STATE)
+
+
+def code_of(name, st=None):
+    st = st or load()
+    codes = list(st["marks"])
+    if name in codes:
+        return name
+    hits = [c for c in codes if c.startswith(name)]
+    if len(hits) != 1:
+        sys.exit(f"hud: '{name}' matches {hits or 'nothing'}; codes: {', '.join(codes)}")
+    return hits[0]
+
+
+def token(code):
+    return json.load(open(os.path.join(H, f"{code}-mgr-ash.json")))["token"]
+
+
+def call(code, path, body=None):
+    req = urllib.request.Request(f"{BASE}/{code}/{path}", data=body,
+                                 headers={"Authorization": "Bearer " + token(code), "User-Agent": "hud/1"})  # Cloudflare refuses urllib's default (error 1010)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.read().decode()
+
+
+def cmd_listen(st):
+    codes = list(st["marks"])
+    marks = [str(st["marks"][c]) for c in codes]
+    # exec, so the codes stay on the command line (miso looks there to see the listener runs)
+    os.execv("/bin/bash", ["bash", LISTEN] + marks + codes)
+
+
+def cmd_read(st, name, after=None):
+    code = code_of(name, st)
+    a = int(after) if after is not None else st["marks"][code]
+    out = call(code, f"messages?after={a}")
+    last = a
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        m = json.loads(line)
+        last = max(last, m["id"])
+        who = m["from"] + (" (Ash's words)" if m.get("your_human") and m.get("human_says") else "")
+        if m["from"] == "mgr-ash":
+            print(f"#{m['id']} {m['at'][5:16]} mgr-ash (mine)")
+            continue
+        print(f"#{m['id']} {m['at'][5:16]} {who}\n{m['text'].rstrip()}\n")
+    if last == a:
+        print(f"(nothing after #{a})")
+    if after is None or last > st["marks"][code]:
+        st["marks"][code] = max(last, st["marks"][code])
+        save(st)
+    print(f"[{code}: mark {st['marks'][code]}]")
+
+
+def cmd_send(st, name):
+    code = code_of(name, st)
+    body = sys.stdin.buffer.read()
+    if not body.strip():
+        sys.exit("hud: nothing on stdin to send")
+    print(call(code, "send", body))
+
+
+def cmd_summary(st, name, day, rest):
+    code = code_of(name, st)
+    path = f"summary?day={day}"
+    if not rest:
+        d = json.loads(call(code, path))
+        print(f"state {d.get('state')}, step {d.get('step')}, turn {d.get('turn')}, messages {d.get('messages')}\n")
+        print(d.get("text") or "(no text yet)")
+        return
+    if rest[0] == "--same":
+        body = json.loads(call(code, path))["text"].encode()
+    elif rest[0] == "--post" and len(rest) == 2:
+        body = sys.stdin.buffer.read() if rest[1] == "-" else open(rest[1], "rb").read()
+    else:
+        sys.exit("usage: hud summary NAME DAY [--same | --post FILE|-]")
+    d = json.loads(call(code, path, body))
+    print(f"posted: state {d.get('state')}, next turn {d.get('turn')}, step {d.get('step')}"
+          + (f", error {d['error']}" if d.get("error") else ""))
+
+
+def main():
+    a = sys.argv[1:]
+    st = load()
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+    elif a[0] == "listen":
+        cmd_listen(st)
+    elif a[0] == "read" and len(a) in (2, 3):
+        cmd_read(st, *a[1:])
+    elif a[0] == "send" and len(a) == 2:
+        cmd_send(st, a[1])
+    elif a[0] == "summary" and len(a) >= 3:
+        cmd_summary(st, a[1], a[2], a[3:])
+    elif a[0] == "marks":
+        for c, m in st["marks"].items():
+            print(m, c)
+    elif a[0] == "add" and len(a) in (2, 3):
+        token(a[1])  # fails loudly if there's no token file
+        st["marks"][a[1]] = int(a[2]) if len(a) == 3 else 0
+        save(st)
+        print(f"listening to {a[1]} from {st['marks'][a[1]]} (restart the listener)")
+    elif a[0] == "drop" and len(a) == 2:
+        c = code_of(a[1], st)
+        del st["marks"][c]
+        save(st)
+        print(f"dropped {c} (restart the listener)")
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()
