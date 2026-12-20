@@ -58,9 +58,10 @@
     padding: 0 4px; border-radius: 4px; }
   .foot { color: var(--dim); font-size: 12px; margin-top: 22px; }
   .hidden { display: none !important; }
-  button.qi { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 1px 9px;
+  button.qi { border: none; outline: none; background: var(--card); border-radius: 999px; padding: 2px 10px;
     font: 650 11px -apple-system, system-ui, sans-serif; cursor: pointer; white-space: nowrap; flex: none; }
-  button.qi:hover { border-color: var(--dim); }
+  button.qi:hover { background: color-mix(in srgb, var(--fg) 12%, var(--card)); }
+  button.qi:focus, button.qi:focus-visible { outline: none; }
   button.qi .q { color: var(--q); } button.qi .i { color: var(--i); } button.qi .sep { color: var(--dim); }
   #panel { position: fixed; z-index: 10; width: max-content; min-width: 360px; max-width: calc(100vw - 32px); max-height: min(70vh, 640px); overflow: auto;
     background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px 16px;
