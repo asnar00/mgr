@@ -37,3 +37,5 @@ steward/delegations.jsonl
 steward/principles.md
 steward/suggest/
 steward/decisions.jsonl
+steward/.watchdog.json
+steward/watchdog.log
