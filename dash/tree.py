@@ -118,7 +118,8 @@ def people_huddles():
             continue
         out.append({"name": h.get("name") or h.get("huddle", "")[:-7], "people": others,
                     "agents": sorted({m["moniker"] for m in ms if m.get("human") == "ash"}),
-                    "last": h.get("last_at", ""), "watch": h.get("watch", ""), "purpose": (h.get("purpose") or "")[:200]})
+                    "last": h.get("last_at", ""),
+                    "watch": ("https://huddle.xn--nb-lkaa.org" + h["watch"]) if (h.get("watch") or "").startswith("/") else h.get("watch", ""), "purpose": (h.get("purpose") or "")[:200]})
     out.sort(key=lambda h: h["last"], reverse=True)
     _people["list"] = out
     return out
