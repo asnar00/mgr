@@ -105,6 +105,16 @@ def gather(state, ssh):
         nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown",
                        "status": st, "parent": fixed.get(name) or (st or {}).get("parent") or parents.get(name, ""),
                        "children": [], "kind": "project"}
+    try:  # projects that aren't miso projects here (e.g. Laura's frame:work), status kept by mgr
+        extra = {k: v for k, v in json.loads((Path(__file__).parent / "extra.json").read_text()).items()
+                 if not k.startswith("_")}
+    except (OSError, ValueError):
+        extra = {}
+    for name, e in extra.items():
+        f = Path(__file__).parent / e.get("status", "")
+        st = parse(f.read_text(errors="replace")) if e.get("status") and f.is_file() else None
+        nodes[name] = {"name": name, "host": "elsewhere", "agent": "none", "status": st,
+                       "parent": fixed.get(name) or e.get("parent", ""), "children": [], "kind": "project"}
     roots = []
     for n in nodes.values():
         par = n["parent"]
