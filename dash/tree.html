@@ -102,6 +102,15 @@
   #panel .delegate button:disabled { opacity: .5; cursor: default; }
   #panel .delegate .n { color: var(--dim); font-size: 12px; white-space: nowrap; }
   #panel .sent { color: var(--ok); font-size: 13px; margin-top: 10px; }
+  section.people { margin: 4px 0 18px; }
+  section.people h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 6px; }
+  .ph { display: grid; grid-template-columns: minmax(140px, max-content) minmax(120px, max-content) 1fr max-content; gap: 14px;
+    padding: 3px 6px; border-radius: 6px; cursor: pointer; align-items: baseline; }
+  .ph:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+  .ph .pn { font-weight: 600; }
+  .ph .pp { color: var(--w); text-transform: capitalize; }
+  .ph .pa, .ph .pt2 { color: var(--dim); font-size: 13px; }
+  .pc { color: var(--dim); font-size: 12px; margin-left: 6px; }
   #panel ul.pol, #panel ul.pol ul { list-style: none; padding-left: 0; margin: 0; }
   #panel ul.pol ul { padding-left: 18px; border-left: 1px solid var(--line); margin-left: 5px; }
   #panel ul.pol li { white-space: normal; overflow: visible; }
@@ -341,6 +350,12 @@ async function openPolicies(btn) {
 }
 function closePanel() { $("#panel").classList.add("hidden"); }
 document.addEventListener("click", e => {
+  const ph = e.target.closest(".ph");
+  if (ph && ph.dataset.watch) {
+    fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project: "mgr", url: ph.dataset.watch }) });
+    return;
+  }
   const dl = e.target.closest("button.dl");
   if (dl) { e.preventDefault(); e.stopPropagation(); dl.id === "pol" ? openPolicies(dl) : openRecord(dl); return; }
   const b = e.target.closest("button.qi");
@@ -356,7 +371,7 @@ function node(n, path) {
   // one line per node (Ash, 2026-12-20): questions and issues live in the button's popup, not under the node
   const expandable = kids.length > 0;
   byId[id] = n;
-  const badges = qiButton(n, id);
+  const badges = qiButton(n, id) + (n.people ? `<span class="pc" title="in ${n.people} huddle${n.people > 1 ? "s" : ""} with people">👥 ${n.people}</span>` : "");
   let right = "";
   if (n.kind === "sub") right = `<span class="line">${md(n.line || "")}</span>`;
   else if (n.kind === "group") right = "";
@@ -386,7 +401,14 @@ async function load() {
     byId["*"] = { name: "Everything", kind: "group", children: d.roots, q, i, w: d.roots.reduce((s, r) => s + (r.w || 0), 0) };
     $("#totals").innerHTML = qiButton(byId["*"], "*");
     $("#meta").textContent = `updated ${d.made}` + (d.mini_error ? ` · mini: ${d.mini_error}` : "");
-    $("#tree").innerHTML = `<div class="root">${d.roots.map(r => node(r, "")).join("")}</div>`
+    const ago = s => { const m = Math.round((Date.now() - Date.parse(s)) / 60000);
+      return m < 60 ? `${m}m ago` : m < 2880 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
+    const ppl = (d.people || []).length ? `<section class="people"><h3>With people <span class="m">${d.people.length} huddles</span></h3>`
+      + d.people.map(h => `<div class="ph" data-watch="${esc(h.watch)}" title="${esc(h.purpose)}">`
+        + `<span class="pn">${esc(h.name)}</span><span class="pp">${h.people.map(esc).join(", ")}</span>`
+        + `<span class="pa">${h.agents.map(a => esc(a.replace(/-ash$/, ""))).join(" · ")}</span><span class="pt2">${esc(ago(h.last))}</span></div>`).join("")
+      + `</section>` : "";
+    $("#tree").innerHTML = ppl + `<div class="root">${d.roots.map(r => node(r, "")).join("")}</div>`
       + (d.missing.length ? `<p class="foot">No status file yet: ${d.missing.map(esc).join(", ")}. Each agent keeps <code>.mgr/status.md</code> in its project.</p>` : "");
     document.querySelectorAll("details[data-id]").forEach(el => el.addEventListener("toggle", () => {
       if (filter !== "all") return;

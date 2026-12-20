@@ -90,6 +90,40 @@ def mini_files(ssh, paths):
         return dict(_mini["files"]), _mini["err"]
 
 
+_people = {"at": 0, "list": []}
+
+
+def people_huddles():
+    """Huddles with people other than Ash in them (Ash, 2026-12-20: "where we are in huddles with people, we
+    should see them"), from huddle's directory for Ash's key; cached 5 minutes. Active in the last 14 days."""
+    if time.time() - _people["at"] < 300:
+        return _people["list"]
+    _people["at"] = time.time()
+    try:
+        import urllib.parse
+        import urllib.request
+        key = (Path.home() / ".huddle/human-key").read_text().strip()
+        req = urllib.request.Request("https://huddle.xn--nb-lkaa.org/account/directory",
+                                     data=urllib.parse.urlencode({"human_key": key}).encode(),
+                                     headers={"User-Agent": "mgr-tree/1"})
+        d = json.loads(urllib.request.urlopen(req, timeout=15).read())
+    except Exception:
+        return _people["list"]
+    cutoff = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(time.time() - 14 * 86400))
+    out = []
+    for h in d.get("huddles", []):
+        ms = h.get("members", [])
+        others = sorted({m.get("human") for m in ms if m.get("human") not in (None, "", "ash")})
+        if not others or h.get("closed") or (h.get("last_at") or "") < cutoff:
+            continue
+        out.append({"name": h.get("name") or h.get("huddle", "")[:-7], "people": others,
+                    "agents": sorted({m["moniker"] for m in ms if m.get("human") == "ash"}),
+                    "last": h.get("last_at", ""), "watch": h.get("watch", ""), "purpose": (h.get("purpose") or "")[:200]})
+    out.sort(key=lambda h: h["last"], reverse=True)
+    _people["list"] = out
+    return out
+
+
 def gather(state, ssh):
     projects = state.get("projects", [])
     parents = (state.get("ui") or {}).get("parents") or {}
@@ -164,5 +198,11 @@ def gather(state, ssh):
     for r in roots:
         roll(r)
     sort(roots)
-    return {"made": time.strftime("%H:%M:%S"), "roots": roots, "mini_error": merr,
+    people = people_huddles()
+    for h in people:  # each agent's count of huddles with people
+        for mon in h["agents"]:
+            n = nodes.get(mon[:-4] if mon.endswith("-ash") else mon)
+            if n:
+                n["people"] = n.get("people", 0) + 1
+    return {"made": time.strftime("%H:%M:%S"), "roots": roots, "mini_error": merr, "people": people,
             "missing": sorted(n["name"] for n in nodes.values() if not n["status"] and n["kind"] == "project")}
