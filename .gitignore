@@ -39,3 +39,4 @@ steward/suggest/
 steward/decisions.jsonl
 steward/.watchdog.json
 steward/watchdog.log
+standby/pull.log
