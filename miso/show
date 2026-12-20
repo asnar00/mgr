@@ -22,6 +22,9 @@
 # MISO_PROJECT, else the folder under ~/projects of the git top level (or cwd).
 if [ "$1" = "--runner" ]; then url="$2"; pane=runner; else url="$1"; pane="${2:-1}"; fi
 if [ -z "$url" ]; then echo "usage: show <url> [pane-number] | show --runner <url>" >&2; exit 2; fi
+# a word starting with "-" is a mistyped option, never an address (music-ash's `show --help`
+# loaded "https://--help" over a payment page, 2026-12-20)
+case "$url" in -*) echo "usage: show <url> [pane-number] | show --runner <url> | show blank  (\"$url\" isn't an address)" >&2; exit 2 ;; esac
 case "$url" in blank|about:blank) url="about:blank" ;; *://*) ;; *) url="https://$url" ;; esac  # blank: a page that runs nothing
 
 project="$MISO_PROJECT"
