@@ -1,7 +1,3 @@
 {
- "_why": "Projects in the tree that aren't miso projects on Ash's machines: name -> status file (kept by mgr) and parent ('' for the top).",
- "frame:work": {
-  "status": "status/framework.md",
-  "parent": "community"
- }
+ "_why": "Agent-projects that aren't miso projects on Ash's machines: name -> status file (kept by mgr) and parent. World-projects are msg's (Ash, 2026-12-20)."
 }
