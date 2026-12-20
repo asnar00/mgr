@@ -64,6 +64,14 @@ def call(code, path, body=None):
 
 
 def cmd_listen(st):
+    # Guards against how it went wrong by hand (twice on 2026-12-20): output thrown away, or a second copy.
+    st1, null = os.fstat(1), os.stat("/dev/null")
+    if (st1.st_dev, st1.st_ino) == (null.st_dev, null.st_ino):
+        sys.exit("hud listen: output goes to /dev/null, so nothing would wake you. Run it as a background "
+                 "command (run_in_background), not with & and a redirect.")
+    r = subprocess.run(["pgrep", "-f", "huddle/listen.sh"], capture_output=True, text=True)
+    if r.stdout.strip():
+        sys.exit(f"hud listen: a listener is already running (pid {r.stdout.split()[0]}); stop it first.")
     codes = list(st["marks"])
     marks = [str(st["marks"][c]) for c in codes]
     # exec, so the codes stay on the command line (miso looks there to see the listener runs)
