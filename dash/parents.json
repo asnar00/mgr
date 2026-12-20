@@ -11,5 +11,8 @@
   "esc": "miso",
   "id": "miso",
   "fusion": "unseen",
-  "tweaker": "unseen"
+  "tweaker": "unseen",
+  "unseen": "community",
+  "irl": "community",
+  "frame:work": "community"
 }

@@ -114,7 +114,8 @@ def gather(state, ssh):
         f = Path(__file__).parent / e.get("status", "")
         st = parse(f.read_text(errors="replace")) if e.get("status") and f.is_file() else None
         nodes[name] = {"name": name, "host": "elsewhere", "agent": "none", "status": st,
-                       "parent": fixed.get(name) or e.get("parent", ""), "children": [], "kind": "project"}
+                       "parent": fixed.get(name) or e.get("parent", ""), "children": [],
+                       "kind": "group" if e.get("group") else "project"}
     roots = []
     for n in nodes.values():
         par = n["parent"]
@@ -145,11 +146,11 @@ def gather(state, ssh):
 
     order = {nm: k for k, nm in enumerate(p.get("name") for p in projects)}
     def sort(ns):
-        ns.sort(key=lambda n: (n["kind"] != "project", order.get(n["name"], 999)))
+        ns.sort(key=lambda n: ({"group": 0, "project": 1}.get(n["kind"], 2), order.get(n["name"], 999)))
         for n in ns:
             sort(n["children"])
     for r in roots:
         roll(r)
     sort(roots)
     return {"made": time.strftime("%H:%M:%S"), "roots": roots, "mini_error": merr,
-            "missing": sorted(n["name"] for n in nodes.values() if not n["status"])}
+            "missing": sorted(n["name"] for n in nodes.values() if not n["status"] and n["kind"] == "project")}
