@@ -197,13 +197,14 @@ function wirePicks(p) {
       if (!items.length) return;
       input.classList.add("thinking"); input.value = ""; input.placeholder = "suggesting a principle…"; refresh(false);
       try {
-        // mgr's agent writes the suggestion itself (woken by its listener); wait for it, up to two minutes
+        // mgr's agent writes the suggestion itself (woken by its listener); wait for it
         const { id } = await (await fetch("/api/suggest", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ items }) })).json();
         input.placeholder = "asking mgr for a principle…";
         let d = {};
-        for (let t = 0; t < 120 && my === seq && !mine && !d.principle; t++) {
-          await new Promise(r => setTimeout(r, 1000));
+        // as long as the panel is open: mgr may be in the middle of something and answer minutes later
+        for (let t = 0; my === seq && !mine && !d.principle && !p.classList.contains("hidden"); t++) {
+          await new Promise(r => setTimeout(r, t < 60 ? 1000 : 3000));
           d = await (await fetch("/api/suggest?id=" + encodeURIComponent(id), { cache: "no-store" })).json();
         }
         if (my !== seq || mine) return;
