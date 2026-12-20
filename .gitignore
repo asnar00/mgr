@@ -33,3 +33,5 @@ mobile/lidwatch
 show/state.json
 .mgr/status.md
 dash/status/
+steward/delegations.jsonl
+steward/principles.md

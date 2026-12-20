@@ -403,6 +403,20 @@ class Handler(BaseHTTPRequestHandler):
             import tree
             body = unpuny(json.dumps(tree.gather(newapp.state(), MINI_SSH + [MINI]), ensure_ascii=False)).encode()
             ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] == "/api/delegations":  # the record of what Ash delegated, newest first
+            recs = []
+            try:
+                for line in (MGR / "steward/delegations.jsonl").read_text().splitlines():
+                    if line.strip():
+                        recs.append(json.loads(line))
+            except (OSError, ValueError):
+                pass
+            try:
+                principles = (MGR / "steward/principles.md").read_text()
+            except OSError:
+                principles = ""
+            body = json.dumps({"delegations": recs[::-1], "principles": principles}, ensure_ascii=False).encode()
+            ctype = "application/json; charset=utf-8"
         elif self.path.split("?")[0] in ("/project-tree", "/project-tree/"):
             body, ctype = (HERE / "tree.html").read_bytes(), "text/html; charset=utf-8"
         elif self.path in ("/", "/index.html"):
@@ -420,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
         # /api/reply {project, item, text}: Ash answered a brief card; type it into that agent's
         # terminal through misod. Only from this page: same-origin JSON (a cross-site page can't
         # send that without a preflight this server never grants).
-        if self.path not in ("/api/reply", "/api/open", "/api/done"):
+        if self.path not in ("/api/reply", "/api/open", "/api/done", "/api/delegate"):
             self.send_error(404)
             return
         origin = self.headers.get("Origin", "")
@@ -450,6 +464,49 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"ok":true}')
+            return
+        if self.path == "/api/delegate":  # {principle, items:[{project, where, text, kind, waiting?}]}
+            # Ash, 2026-12-20: select questions in the project tree and "delegate these", with a line
+            # saying the principle; the steward (mgr for now) decides them and the like from then on.
+            try:
+                d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 40000)))
+                principle = str(d["principle"]).strip()[:1000]
+                items = [{"project": str(x["project"])[:60], "where": str(x.get("where", ""))[:120],
+                          "kind": "issue" if x.get("kind") == "issue" else "question",
+                          "text": str(x["text"]).strip()[:600], "waiting": str(x.get("waiting") or "")[:60]}
+                         for x in d["items"]][:50]
+                assert principle and items and all(i["text"] for i in items)
+            except Exception:
+                self.send_error(400, "need a principle and at least one item")
+                return
+            rec = {"id": time.strftime("%Y%m%d-%H%M%S"), "at": time.strftime("%Y-%m-%d %H:%M"), "by": "ash",
+                   "steward": "mgr", "principle": principle, "items": items, "outcome": "sent"}
+            lines = "; ".join(f"({n}) {i['where'] or i['project']}, {i['kind']}"
+                              + (f", {i['waiting']} waiting" if i["waiting"] else "") + f": {i['text']}"
+                              for n, i in enumerate(items, 1))
+            prompt = (f"[Ash delegated {len(items)} item(s) to you as steward, from the project tree "
+                      f"(record {rec['id']} in steward/delegations.jsonl). His principle: \"{principle}\"] "
+                      f"Items: {lines}. Decide each by that principle (or have the project's agent decide it), "
+                      f"tell whoever is waiting, have the item taken off its status file, add the principle to "
+                      f"steward/principles.md for the like in future, and log the outcome in the record."
+                      ).replace("\r", " ").replace("\n", " ")
+            sys.path.insert(0, str(MGR / "brief"))
+            import morning  # noqa: E402  (its ws_send talks to misod)
+            try:
+                morning.ws_send({"t": "pty_write", "project": "mgr", "data": prompt})
+                time.sleep(0.8)
+                morning.ws_send({"t": "pty_write", "project": "mgr", "data": "\r"})
+                ok, err = True, ""
+            except Exception as e:
+                ok, err = False, str(e)
+                rec["outcome"] = "not delivered: " + err
+            with open(MGR / "steward/delegations.jsonl", "a") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            body = json.dumps({"ok": ok, "id": rec["id"], "error": err}).encode()
+            self.send_response(200 if ok else 502)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if self.path == "/api/open":  # {project}: show that agent's chat in miso
             # {project}: show that agent's chat; {project, url}: open url in a new tab of that
