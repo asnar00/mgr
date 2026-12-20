@@ -41,7 +41,7 @@ def parse(text):
         b = re.match(r"\s*[-*]\s+(.*)", line)
         if cur and b:
             item = b.group(1).strip()
-            if item.lower() not in ("none", "nothing", "(none)", "nothing."):
+            if not re.match(r"\(?(none|nothing|n/a)\b", item, re.I):  # "None open beyond …" is no question
                 out[cur].append(item)
         elif cur and line.strip() and out[cur] and line.startswith("  "):
             out[cur][-1] += " " + line.strip()  # a wrapped bullet

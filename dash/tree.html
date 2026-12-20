@@ -58,6 +58,19 @@
     padding: 0 4px; border-radius: 4px; }
   .foot { color: var(--dim); font-size: 12px; margin-top: 22px; }
   .hidden { display: none !important; }
+  button.qi { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 1px 9px;
+    font: 650 11px -apple-system, system-ui, sans-serif; cursor: pointer; white-space: nowrap; flex: none; }
+  button.qi:hover { border-color: var(--dim); }
+  button.qi .q { color: var(--q); } button.qi .i { color: var(--i); } button.qi .sep { color: var(--dim); }
+  #panel { position: fixed; z-index: 10; width: min(560px, calc(100vw - 32px)); max-height: min(70vh, 640px); overflow: auto;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px 16px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.28); }
+  #panel h2 { margin: 0 24px 8px 0; font-size: 15px; }
+  #panel .x { position: absolute; top: 8px; right: 10px; border: none; background: none; color: var(--dim); font-size: 18px; cursor: pointer; }
+  #panel h3 { margin: 12px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 650; }
+  #panel h3.q { color: var(--q); } #panel h3.i { color: var(--i); }
+  #panel ul { margin: 0; padding-left: 18px; } #panel li { margin: 3px 0; }
+  #panel .who { color: var(--dim); font-size: 12px; font-weight: 600; margin-right: 4px; }
 </style>
 </head>
 <body>
@@ -72,6 +85,7 @@
   <div class="totals" id="totals"></div>
 </header>
 <main id="tree"></main>
+<div id="panel" class="hidden"></div>
 <script>
 const $ = (s, e = document) => e.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -90,13 +104,54 @@ function sec(cls, title, items) {
   return `<div class="sec ${cls}"><h3>${title}</h3><ul>${items.map(x => `<li>${md(x)}</li>`).join("")}</ul></div>`;
 }
 
+const byId = {};
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+function qiButton(n, id) {
+  if (!n.q && !n.i) return "";
+  const parts = [];
+  if (n.q) parts.push(`<span class="q">${plural(n.q, "question")}</span>`);
+  if (n.i) parts.push(`<span class="i">${plural(n.i, "issue")}</span>`);
+  return `<button class="qi" data-qi="${esc(id)}">${parts.join('<span class="sep">, </span>')}</button>`;
+}
+function collect(n, path, out) {  // every question and issue in the subtree, with where it came from
+  const st = n.status || {};
+  const where = path ? path + " › " + n.name : n.name;
+  (st.questions || []).forEach(x => out.q.push([where, x]));
+  (st.issues || []).forEach(x => out.i.push([where, x]));
+  (n.children || []).forEach(c => collect(c, n.kind === "group" && !path ? "" : where, out));
+  return out;
+}
+function openPanel(btn) {
+  const n = byId[btn.dataset.qi];
+  if (!n) return;
+  const out = collect(n, "", { q: [], i: [] });
+  const list = (rows, cls, title) => rows.length ? `<h3 class="${cls}">${title}</h3><ul>${rows.map(([w, x]) =>
+    `<li><span class="who">${esc(w)}</span>${md(x)}</li>`).join("")}</ul>` : "";
+  const p = $("#panel");
+  p.innerHTML = `<button class="x" title="close (Esc)">×</button><h2>${esc(n.name)}</h2>`
+    + list(out.q, "q", "Questions for Ash") + list(out.i, "i", "Issues");
+  p.classList.remove("hidden");
+  const r = btn.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
+  p.style.left = Math.max(16, Math.min(r.left, innerWidth - w - 16)) + "px";
+  p.style.top = (r.bottom + 6 + h < innerHeight - 16 ? r.bottom + 6 : Math.max(16, r.top - 6 - h)) + "px";
+  $(".x", p).onclick = closePanel;
+}
+function closePanel() { $("#panel").classList.add("hidden"); }
+document.addEventListener("click", e => {
+  const b = e.target.closest("button.qi");
+  if (b) { e.preventDefault(); e.stopPropagation(); openPanel(b); return; }  // don't toggle the row
+  if (!e.target.closest("#panel")) closePanel();
+}, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape") closePanel(); });
+
 function node(n, path) {
   const id = path + "/" + n.name;
   const st = n.status || {};
   const kids = n.children || [];
   const hasBody = n.kind === "project" && (st.now?.length || st.issues?.length || st.questions?.length);
   const expandable = kids.length || hasBody;
-  const badges = (n.q ? `<span class="badge q">${n.q} ?</span>` : "") + (n.i ? `<span class="badge i">${n.i} issue${n.i > 1 ? "s" : ""}</span>` : "");
+  byId[id] = n;
+  const badges = qiButton(n, id);
   let right = "";
   if (n.kind === "sub") right = `<span class="line">${md(n.line || "")}</span>`;
   else if (n.kind === "group") right = "";
@@ -123,7 +178,8 @@ async function load() {
     const d = await (await fetch("/api/tree", { cache: "no-store" })).json();
     let q = 0, i = 0;
     d.roots.forEach(r => { q += r.q; i += r.i; });
-    $("#totals").innerHTML = (q ? `<span class="badge q">${q} questions for Ash</span>` : "") + (i ? `<span class="badge i">${i} issues</span>` : "");
+    byId["*"] = { name: "Everything", kind: "group", children: d.roots, q, i };
+    $("#totals").innerHTML = qiButton(byId["*"], "*");
     $("#meta").textContent = `updated ${d.made}` + (d.mini_error ? ` · mini: ${d.mini_error}` : "");
     $("#tree").innerHTML = `<div class="root">${d.roots.map(r => node(r, "")).join("")}</div>`
       + (d.missing.length ? `<p class="foot">No status file yet: ${d.missing.map(esc).join(", ")}. Each agent keeps <code>.mgr/status.md</code> in its project.</p>` : "");
