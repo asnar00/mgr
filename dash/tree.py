@@ -6,7 +6,7 @@ Each agent keeps `.mgr/status.md` in its project folder (format: front matter `p
 `## Now`, `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; asked for in the
 forum, #669). Projects come from miso's state (folder and machine); laptop files are read directly, the
 mini's in one ssh call over the shared connection, cached for a minute. A project's place in the tree is
-its status file's `parent:`, else miso's `ui.parents`, else the top. Subprojects listed in a status file
+dash/parents.json (Ash's shape), else its status file's `parent:`, else miso's `ui.parents`, else the top. Subprojects listed in a status file
 that aren't projects of their own become leaves under it.
 """
 import json
@@ -84,6 +84,11 @@ def gather(state, ssh):
     parents = (state.get("ui") or {}).get("parents") or {}
     mini_paths = [p["path"] for p in projects if p.get("host") == "mini" and p.get("path")]
     mfiles, merr = mini_files(ssh, mini_paths) if mini_paths else ({}, "")
+    try:  # Ash's shape for the tree wins over status files and miso
+        fixed = {k: v for k, v in json.loads((Path(__file__).parent / "parents.json").read_text()).items()
+                 if not k.startswith("_")}
+    except (OSError, ValueError):
+        fixed = {}
     nodes = {}
     for p in projects:
         name, host, path = p.get("name"), p.get("host") or "laptop", p.get("path") or ""
@@ -98,7 +103,7 @@ def gather(state, ssh):
                 text = f.read_text(errors="replace")
         st = parse(text) if text else None
         nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown",
-                       "status": st, "parent": (st or {}).get("parent") or parents.get(name, ""),
+                       "status": st, "parent": fixed.get(name) or (st or {}).get("parent") or parents.get(name, ""),
                        "children": [], "kind": "project"}
     roots = []
     for n in nodes.values():
