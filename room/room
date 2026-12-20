@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""room: the laptop agents' fallback room for when the mini (and so huddle) is down (Ash, 2026-12-20:
+"what happens if the mini goes down - we need our local agents to be able to communicate with each other
+(including a running mgr) to bring it back up").
+
+Dormant until needed: nobody listens day to day. alert/watch.py opens it when the mini has been down for
+3 minutes (typing a notice into every laptop agent's miso terminal), and closes it when the mini is back,
+posting the transcript to the forum.
+
+  room say NAME            post stdin as NAME (your moniker, e.g. ftr-ash)
+  room listen [AFTER]      wait for messages after AFTER (default: the newest now); prints them, exits.
+                           Run as a background command; start it again with the last id.
+  room read [AFTER]        print messages after AFTER (default 0)
+  room status              open or closed, and how many messages
+  room open "why" / room close     (alert/watch.py does these)
+
+Messages live in ~/.room/messages.jsonl (one JSON object per line: id, at, from, text). Standard library only.
+"""
+import fcntl
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+D = Path.home() / ".room"
+MSGS = D / "messages.jsonl"
+STATE = D / "state.json"
+
+
+def load():
+    try:
+        return [json.loads(l) for l in MSGS.read_text().splitlines() if l.strip()]
+    except OSError:
+        return []
+
+
+def state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {"open": False}
+
+
+def post(sender, text):
+    D.mkdir(exist_ok=True)
+    with open(D / ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        msgs = load()
+        m = {"id": (msgs[-1]["id"] + 1) if msgs else 1, "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+             "from": sender, "text": text.rstrip()}
+        with open(MSGS, "a") as f:
+            f.write(json.dumps(m, ensure_ascii=False) + "\n")
+    return m["id"]
+
+
+def show(msgs):
+    for m in msgs:
+        print(f"#{m['id']} {m['at'][11:16]} {m['from']}\n{m['text']}\n")
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    cmd = a[0]
+    if cmd == "say" and len(a) == 2:
+        text = sys.stdin.read()
+        if not text.strip():
+            sys.exit("room: nothing on stdin")
+        print(json.dumps({"id": post(a[1], text), "open": state().get("open", False)}))
+    elif cmd == "read":
+        after = int(a[1]) if len(a) > 1 else 0
+        show([m for m in load() if m["id"] > after])
+    elif cmd == "listen":
+        msgs = load()
+        after = int(a[1]) if len(a) > 1 else (msgs[-1]["id"] if msgs else 0)
+        while True:
+            new = [m for m in load() if m["id"] > after]
+            if new:
+                show(new)
+                print(f"[room: listen again with: room listen {new[-1]['id']}]")
+                return
+            if not state().get("open") and after and any(m["from"] == "room" and "closed" in m["text"]
+                                                         for m in load()[-3:]):
+                print("[room: closed]")
+                return
+            time.sleep(2)
+    elif cmd == "status":
+        s, msgs = state(), load()
+        print(f"{'open' if s.get('open') else 'closed'}" + (f" since {s.get('since')}: {s.get('why')}" if s.get("open") else "")
+              + f"; {len(msgs)} messages, last #{msgs[-1]['id'] if msgs else 0}")
+    elif cmd == "open" and len(a) == 2:
+        D.mkdir(exist_ok=True)
+        first = post("room", f"Room opened: {a[1]}")
+        STATE.write_text(json.dumps({"open": True, "since": time.strftime("%Y-%m-%d %H:%M"), "why": a[1], "first": first}))
+        print(first)
+    elif cmd == "close":
+        s = state()
+        last = post("room", "Room closed: huddle is reachable again; carry on in the huddles.")
+        STATE.write_text(json.dumps({"open": False, "closed": time.strftime("%Y-%m-%d %H:%M"),
+                                     "first": s.get("first", 1), "last": last}))
+        print(last)
+    else:
+        sys.exit("room: say NAME | listen [AFTER] | read [AFTER] | status | open WHY | close  (room --help)")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

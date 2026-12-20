@@ -198,6 +198,53 @@ def step(st, res, now):
     return None
 
 
+ROOM = HERE.parent / "room/room"
+
+
+def room_sync(st, now):
+    """Open the laptop agents' fallback room when huddle has been down DOWN_AFTER checks (the mini, or its
+    tunnel), telling each laptop agent in its miso terminal; close it when huddle answers, posting the room's
+    transcript to the forum (Ash, 2026-12-20: local agents must be able to talk to each other to bring the
+    mini back)."""
+    import subprocess
+    huddle_down = st.get("fails", {}).get("huddle", {}).get("n", 0) >= DOWN_AFTER
+    is_open = st.get("room_open", False)
+    if huddle_down and not is_open:
+        why = "huddle.nøøb.org (on the mini) is unreachable since " + hhmm(st["fails"]["huddle"]["since"])
+        first = subprocess.run([str(ROOM), "open", why], capture_output=True, text=True).stdout.strip()
+        st["room_open"], st["room_first"] = True, int(first or 1)
+        note = (f"[mgr's watcher: the mini is down ({why}); huddles can't be reached. Until it's back, talk to the "
+                f"other laptop agents in the local room: `room read`, `room say <your-moniker> <<'EOF' ... EOF`, and "
+                f"`room listen` as a background command. mgr is steward there. Don't retry huddle in a tight loop.]")
+        told = []
+        try:
+            sys.path.insert(0, str(HERE.parent / "miso"))
+            sys.path.insert(0, str(HERE.parent / "brief"))
+            import newapp
+            import morning
+            for pr in newapp.state().get("projects", []):
+                if pr.get("host"):  # the mini's own agents are down with it
+                    continue
+                morning.ws_send({"t": "pty_write", "project": pr["name"], "data": note})
+                time.sleep(0.5)
+                morning.ws_send({"t": "pty_write", "project": pr["name"], "data": "\r"})
+                told.append(pr["name"])
+        except Exception as e:
+            log(f"room: couldn't tell the agents: {e}")
+        log(f"room opened ({why}); told {', '.join(told) or 'nobody'}")
+    elif is_open and not st.get("fails", {}).get("huddle"):
+        last = subprocess.run([str(ROOM), "close"], capture_output=True, text=True).stdout.strip()
+        st["room_open"] = False
+        text = subprocess.run([str(ROOM), "read", str(st.get("room_first", 1) - 1)], capture_output=True, text=True).stdout
+        if text.strip():
+            body = "mgr-ash: the mini was down; this is what the laptop agents said in the local room meanwhile.\n\n" + text
+            r = subprocess.run([str(HERE.parent / "huddle/hud"), "send", "forum"], input=body[:60000],
+                               capture_output=True, text=True)
+            log(f"room closed (#{last}); transcript to the forum: {r.stdout.strip()[:80]}")
+        else:
+            log(f"room closed (#{last})")
+
+
 def main():
     if "--test" in sys.argv:
         print(text_ash("mgr: test text from the mac mini watcher. If you got this, alerts will reach you."))
@@ -228,6 +275,10 @@ def main():
             bad = [k for k, (ok, _) in res.items() if not ok]
             if bad:
                 log("failing: " + ", ".join(f"{k} {res[k][1]}" for k in bad))
+        try:
+            room_sync(st, now)
+        except Exception as e:
+            log(f"room: {e}")
         if msg:
             how = text_ash(msg)
             st["last_text"] = {"at": now, "text": msg, "result": how}
