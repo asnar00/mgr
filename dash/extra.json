@@ -1,11 +1,7 @@
 {
-  "_why": "Projects in the tree that aren't miso projects on Ash's machines: name -> status file (kept by mgr) and parent ('' for the top).",
-  "frame:work": {
-    "status": "status/framework.md",
-    "parent": ""
-  },
-  "community": {
-    "group": true,
-    "parent": ""
-  }
+ "_why": "Projects in the tree that aren't miso projects on Ash's machines: name -> status file (kept by mgr) and parent ('' for the top).",
+ "frame:work": {
+  "status": "status/framework.md",
+  "parent": "community"
+ }
 }

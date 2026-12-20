@@ -8,7 +8,8 @@ starting `[waiting: NAME]` is one another person waits on, listed first and flag
 per line (Ash, 2026-12-20: several in one line should "appear as separate items"); asked for in the
 forum, #669). Projects come from miso's state (folder and machine); laptop files are read directly, the
 mini's in one ssh call over the shared connection, cached for a minute. A project's place in the tree is
-dash/parents.json (Ash's shape), else its status file's `parent:`, else miso's `ui.parents`, else the top. Subprojects listed in a status file
+miso's `ui.parents` (the one tree; groups in `ui.groups`, persistent subagents in `ui.kinds`), else its
+status file's `parent:`, else the top; non-miso nodes (frame:work) come from dash/extra.json. Subprojects listed in a status file
 that aren't projects of their own become leaves under it.
 """
 import json
@@ -94,11 +95,10 @@ def gather(state, ssh):
     parents = (state.get("ui") or {}).get("parents") or {}
     mini_paths = [p["path"] for p in projects if p.get("host") == "mini" and p.get("path")]
     mfiles, merr = mini_files(ssh, mini_paths) if mini_paths else ({}, "")
-    try:  # Ash's shape for the tree wins over status files and miso
-        fixed = {k: v for k, v in json.loads((Path(__file__).parent / "parents.json").read_text()).items()
-                 if not k.startswith("_")}
-    except (OSError, ValueError):
-        fixed = {}
+    # One tree, two views (Ash, 2026-12-20): miso's state holds the shape (ui.parents, ui.groups, ui.kinds), and
+    # its tab bar shows it flattened. It wins over a status file's parent:.
+    ui = state.get("ui") or {}
+    fixed, kinds = parents, ui.get("kinds") or {}
     nodes = {}
     for p in projects:
         name, host, path = p.get("name"), p.get("host") or "laptop", p.get("path") or ""
@@ -113,13 +113,15 @@ def gather(state, ssh):
                 text = f.read_text(errors="replace")
         st = parse(text) if text else None
         nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown",
-                       "status": st, "parent": fixed.get(name) or (st or {}).get("parent") or parents.get(name, ""),
-                       "children": [], "kind": "project"}
+                       "status": st, "parent": fixed.get(name) or (st or {}).get("parent") or "",
+                       "children": [], "kind": "project", "role": kinds.get(name, "")}
     try:  # projects that aren't miso projects here (e.g. Laura's frame:work), status kept by mgr
         extra = {k: v for k, v in json.loads((Path(__file__).parent / "extra.json").read_text()).items()
                  if not k.startswith("_")}
     except (OSError, ValueError):
         extra = {}
+    for g in (ui.get("groups") or {}):  # parents that aren't projects (e.g. community)
+        extra.setdefault(g, {"group": True, "parent": fixed.get(g, "")})
     for name, e in extra.items():
         f = Path(__file__).parent / e.get("status", "")
         st = parse(f.read_text(errors="replace")) if e.get("status") and f.is_file() else None

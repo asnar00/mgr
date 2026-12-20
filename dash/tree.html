@@ -369,6 +369,7 @@ function node(n, path) {
     + (n.kind === "project" ? `<span class="dot ${esc(n.agent)}" title="agent: ${esc(n.agent)}"></span>` : "")
     + `<span class="name">${esc(n.name)}</span>`
     + (n.kind === "project" && n.host === "mini" ? '<span class="host">mini</span>' : "")
+    + (n.role === "agent" ? `<span class="host" title="a persistent subagent of ${esc((n.parent || ""))}">subagent</span>` : "")
     + badges + right + `</div>`;
   const inner = kids.map(k => node(k, id)).join("");
   const cls = `node ${n.kind}` + (filter === "q" && !n.q ? " hidden" : "") + (filter === "i" && !n.i ? " hidden" : "");
