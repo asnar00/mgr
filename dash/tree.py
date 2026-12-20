@@ -198,11 +198,16 @@ def gather(state, ssh):
     for r in roots:
         roll(r)
     sort(roots)
-    people = people_huddles()
-    for h in people:  # each agent's count of huddles with people
+    # huddles with people sit inside the tree, under each agent in them (Ash, 2026-12-20); not under huddle-ash,
+    # which is in nearly all of them as the service itself
+    for h in people_huddles():
         for mon in h["agents"]:
-            n = nodes.get(mon[:-4] if mon.endswith("-ash") else mon)
-            if n:
-                n["people"] = n.get("people", 0) + 1
-    return {"made": time.strftime("%H:%M:%S"), "roots": roots, "mini_error": merr, "people": people,
+            name = mon[:-4] if mon.endswith("-ash") else mon
+            n = nodes.get(name)
+            if n and name != "huddle":
+                n["children"].append({"name": h["name"], "kind": "huddle", "people": h["people"], "last": h["last"],
+                                      "watch": h["watch"], "purpose": h["purpose"], "children": []})
+    for n in nodes.values():  # huddles after the agent's other children
+        n["children"].sort(key=lambda c: c["kind"] == "huddle")
+    return {"made": time.strftime("%H:%M:%S"), "roots": roots, "mini_error": merr,
             "missing": sorted(n["name"] for n in nodes.values() if not n["status"] and n["kind"] == "project")}
