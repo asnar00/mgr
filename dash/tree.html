@@ -7,10 +7,10 @@
 <style>
   :root { color-scheme: light dark;
     --bg: #fafaf8; --fg: #1d1d1f; --dim: #86868b; --line: #e3e3e0; --card: #fff;
-    --q: #0a66d8; --qbg: #e8f1fd; --i: #c2410c; --ibg: #fdf0e8; --ok: #2f9e44; }
+    --q: #0a66d8; --qbg: #e8f1fd; --i: #c2410c; --ibg: #fdf0e8; --ok: #2f9e44; --w: #d6336c; }
   @media (prefers-color-scheme: dark) { :root {
     --bg: #161617; --fg: #f2f2f2; --dim: #8e8e93; --line: #2c2c2e; --card: #1e1e20;
-    --q: #5aa2ff; --qbg: #16263b; --i: #ff9a5c; --ibg: #3a2416; --ok: #51cf66; } }
+    --q: #5aa2ff; --qbg: #16263b; --i: #ff9a5c; --ibg: #3a2416; --ok: #51cf66; --w: #f06595; } }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg);
     font: 14px/1.5 -apple-system, system-ui, sans-serif; }
@@ -71,6 +71,9 @@
   #panel h3.q { color: var(--q); } #panel h3.i { color: var(--i); }
   #panel ul { margin: 0; padding-left: 4px; list-style-position: inside; }  /* inside: overflow:hidden would clip outside bullets */
   #panel li { margin: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }  /* one line each; the full text is its tooltip */
+  .wait { color: #fff; background: var(--w); border-radius: 999px; padding: 0 7px; margin-right: 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  button.qi.urgent { border-color: var(--w); box-shadow: 0 0 0 1px var(--w) inset; }
+  button.qi .w { color: var(--w); }
   #panel .who { color: var(--dim); font-size: 12px; font-weight: 600; margin-right: 10px; display: inline-block; }  /* width set to the widest, so the text lines up */
 </style>
 </head>
@@ -92,6 +95,8 @@ const $ = (s, e = document) => e.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
 let filter = "all";
+const itemText = x => typeof x === "string" ? x : x.text;
+const waitTag = x => x && x.waiting ? `<span class="wait" title="another person is waiting on this">⚑ ${esc(x.waiting)} waiting</span>` : "";
 const openState = JSON.parse(localStorage.getItem("tree-open") || "{}");
 
 function daysOld(d) {
@@ -102,7 +107,7 @@ function daysOld(d) {
 
 function sec(cls, title, items) {
   if (!items || !items.length) return "";
-  return `<div class="sec ${cls}"><h3>${title}</h3><ul>${items.map(x => `<li>${md(x)}</li>`).join("")}</ul></div>`;
+  return `<div class="sec ${cls}"><h3>${title}</h3><ul>${items.map(x => `<li>${waitTag(x)}${md(itemText(x))}</li>`).join("")}</ul></div>`;
 }
 
 const byId = {};
@@ -112,7 +117,8 @@ function qiButton(n, id) {
   const parts = [];
   if (n.q) parts.push(`<span class="q">${plural(n.q, "question")}</span>`);
   if (n.i) parts.push(`<span class="i">${plural(n.i, "issue")}</span>`);
-  return `<button class="qi" data-qi="${esc(id)}">${parts.join('<span class="sep">, </span>')}</button>`;
+  const w = n.w ? `<span class="w">⚑ ${n.w} waiting</span><span class="sep"> · </span>` : "";
+  return `<button class="qi${n.w ? " urgent" : ""}" data-qi="${esc(id)}">${w}${parts.join('<span class="sep">, </span>')}</button>`;
 }
 function collect(n, path, out) {  // every question and issue in the subtree, with where it came from
   const st = n.status || {};
@@ -126,8 +132,9 @@ function openPanel(btn) {
   const n = byId[btn.dataset.qi];
   if (!n) return;
   const out = collect(n, "", { q: [], i: [] });
-  const list = (rows, cls, title) => rows.length ? `<h3 class="${cls}">${title}</h3><ul>${rows.map(([w, x]) =>
-    `<li title="${esc(w + ": " + x)}"><span class="who">${esc(w)}</span>${md(x)}</li>`).join("")}</ul>` : "";
+  const urgentFirst = rows => rows.filter(([, x]) => x.waiting).concat(rows.filter(([, x]) => !x.waiting));
+  const list = (rows, cls, title) => rows.length ? `<h3 class="${cls}">${title}</h3><ul>${urgentFirst(rows).map(([w, x]) =>
+    `<li title="${esc(w + ": " + itemText(x))}"><span class="who">${esc(w)}</span>${waitTag(x)}${md(itemText(x))}</li>`).join("")}</ul>` : "";
   const p = $("#panel");
   p.innerHTML = `<button class="x" title="close (Esc)">×</button><h2>${esc(n.name)}</h2>`
     + list(out.q, "q", "Questions for Ash") + list(out.i, "i", "Issues");
@@ -182,7 +189,7 @@ async function load() {
     const d = await (await fetch("/api/tree", { cache: "no-store" })).json();
     let q = 0, i = 0;
     d.roots.forEach(r => { q += r.q; i += r.i; });
-    byId["*"] = { name: "Everything", kind: "group", children: d.roots, q, i };
+    byId["*"] = { name: "Everything", kind: "group", children: d.roots, q, i, w: d.roots.reduce((s, r) => s + (r.w || 0), 0) };
     $("#totals").innerHTML = qiButton(byId["*"], "*");
     $("#meta").textContent = `updated ${d.made}` + (d.mini_error ? ` · mini: ${d.mini_error}` : "");
     $("#tree").innerHTML = `<div class="root">${d.roots.map(r => node(r, "")).join("")}</div>`

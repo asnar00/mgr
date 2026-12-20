@@ -3,7 +3,8 @@ subprojects with subprojects) and their progress / issues / questions"), served 
 /project-tree, its data at /api/tree.
 
 Each agent keeps `.mgr/status.md` in its project folder (format: front matter `parent:` and `updated:`, then
-`## Now`, `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; asked for in the
+`## Now`, `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; a question or issue
+starting `[waiting: NAME]` is one another person waits on, listed first and flagged; asked for in the
 forum, #669). Projects come from miso's state (folder and machine); laptop files are read directly, the
 mini's in one ssh call over the shared connection, cached for a minute. A project's place in the tree is
 dash/parents.json (Ash's shape), else its status file's `parent:`, else miso's `ui.parents`, else the top. Subprojects listed in a status file
@@ -45,6 +46,14 @@ def parse(text):
                 out[cur].append(item)
         elif cur and line.strip() and out[cur] and line.startswith("  "):
             out[cur][-1] += " " + line.strip()  # a wrapped bullet
+    # "[waiting: Jan] …" marks a question or issue another person is waiting on: listed first, flagged
+    for k in ("questions", "issues"):
+        items = []
+        for x in out[k]:
+            w = re.match(r"\[\s*waiting\s*(?::|on)?\s*([^\]]*)\]\s*", x, re.I)
+            items.append({"text": x[w.end():], "waiting": w.group(1).strip() or "someone"} if w else {"text": x})
+        items.sort(key=lambda d: "waiting" not in d)
+        out[k] = items
     if out["parent"].lower() in ("none", "-", ""):
         out["parent"] = ""
     return out
@@ -136,13 +145,13 @@ def gather(state, ssh):
 
     def roll(n):
         st = n.get("status") or {}
-        own_q, own_i = len(st.get("questions", [])), len(st.get("issues", []))
-        q, i = own_q, own_i
+        q, i = len(st.get("questions", [])), len(st.get("issues", []))
+        w = sum(1 for k in ("questions", "issues") for x in st.get(k, []) if "waiting" in x)
         for c in n["children"]:
-            cq, ci = roll(c)
-            q, i = q + cq, i + ci
-        n["q"], n["i"] = q, i
-        return q, i
+            cq, ci, cw = roll(c)
+            q, i, w = q + cq, i + ci, w + cw
+        n["q"], n["i"], n["w"] = q, i, w
+        return q, i, w
 
     order = {nm: k for k, nm in enumerate(p.get("name") for p in projects)}
     def sort(ns):
