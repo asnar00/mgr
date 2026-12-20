@@ -412,6 +412,12 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"principle": a.get("principle", "") if a.get("id") == rid else ""},
                               ensure_ascii=False).encode()
             ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] == "/api/policies":  # esc's policy tree, read only (the steward grows it)
+            try:
+                body = (Path.home() / "projects/esc/data/policies.json").read_bytes()
+            except OSError:
+                body = b'{"roots": []}'
+            ctype = "application/json; charset=utf-8"
         elif self.path.split("?")[0] == "/api/delegations":  # the record of what Ash delegated, newest first
             recs = []
             try:
