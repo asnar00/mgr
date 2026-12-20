@@ -40,7 +40,7 @@ export MISO_FIRST="$first"
 # A new conversation only when the folder has none: a failed resume drops to the shell
 # rather than starting over (miso-ash, 2026-12-13). Claude names the folder after the
 # path, every character other than a letter or digit becoming -.
-export MISO_CONVS="${PWD//[^A-Za-z0-9]/-}"
+export MISO_CONVS="${$(pwd -P)//[^A-Za-z0-9]/-}"  # the real path, as Claude Code uses (a linked folder: ftr2)
 # A one-shot prompt left by mgr's `move` (~/.miso/prompts/<project>, under 10 minutes old):
 # the conversation continues with it, so a moved agent knows it moved. Deleted once read.
 pf=~/.miso/prompts/"$name"
@@ -51,8 +51,14 @@ rm -f "$pf"
 rf=~/.miso/prompts/"$name".resume
 if [[ -n $MISO_PROMPT && -s $rf ]]; then export MISO_RESUME="$(<$rf)"; else export MISO_RESUME=""; fi
 rm -f "$rf"
+# Otherwise the folder's newest conversation, by its id: `--continue` skips one "another session
+# started" and drops to the shell (esc-native's agent, 2026-12-17; Ash 2026-12-20)
+if [[ -z $MISO_RESUME ]]; then
+  newest=$(ls -t ~/.claude/projects/"$MISO_CONVS"/*.jsonl(N) 2>/dev/null | head -1)
+  [[ -n $newest ]] && export MISO_RESUME="${newest:t:r}"
+fi
 # A twin gets a session of its own (<name>.mirror.sock), so it never attaches to an older
 # session of the same name running in the served folder.
 sock=~/.dtach/"$name".sock; [[ $dir == ~/mirror/"$name" ]] && sock=~/.dtach/"$name".mirror.sock
 exec dtach -A "$sock" -E -r winch \
-  zsh -lc 'claude install; if [[ -n $MISO_RESUME ]]; then claude --resume "$MISO_RESUME" --dangerously-skip-permissions "$MISO_PROMPT"; elif [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || { ls ~/.claude/projects/"$MISO_CONVS"/*.jsonl >/dev/null 2>&1 || claude --dangerously-skip-permissions "$MISO_FIRST"; }; exec zsh -l'
+  zsh -lc 'claude install; if [[ -n $MISO_RESUME ]]; then claude --resume "$MISO_RESUME" --dangerously-skip-permissions ${MISO_PROMPT:+"$MISO_PROMPT"}; elif [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || { ls ~/.claude/projects/"$MISO_CONVS"/*.jsonl >/dev/null 2>&1 || claude --dangerously-skip-permissions "$MISO_FIRST"; }; exec zsh -l'
