@@ -52,8 +52,13 @@ def project_of(agent):
 
 
 def deliver(agent, text, forum=False):
-    """Type text into the agent's miso terminal (Enter after); fall back to the forum."""
+    """Type text into the agent's miso terminal (Enter after); fall back to the forum. On the mini, append it
+    to answers.jsonl, which miso's waker follows over ssh and types into the agent's terminal (forum #709)."""
     project = project_of(agent)
+    if STEWARD == "steward-ash" and not forum:
+        with open(HERE / "answers.jsonl", "a") as f:
+            f.write(json.dumps({"agent": agent, "text": text}, ensure_ascii=False) + "\n")
+        return f"answers.jsonl -> {agent}"
     if not forum:
         try:
             import newapp

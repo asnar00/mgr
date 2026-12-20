@@ -353,8 +353,8 @@ function node(n, path) {
   const id = path + "/" + n.name;
   const st = n.status || {};
   const kids = n.children || [];
-  const hasBody = n.kind === "project" && (st.now?.length || st.issues?.length || st.questions?.length);
-  const expandable = kids.length || hasBody;
+  // one line per node (Ash, 2026-12-20): questions and issues live in the button's popup, not under the node
+  const expandable = kids.length > 0;
   byId[id] = n;
   const badges = qiButton(n, id);
   let right = "";
@@ -370,8 +370,7 @@ function node(n, path) {
     + `<span class="name">${esc(n.name)}</span>`
     + (n.kind === "project" && n.host === "mini" ? '<span class="host">mini</span>' : "")
     + badges + right + `</div>`;
-  const body = hasBody ? `<div class="body">${sec("questions", "Questions for Ash", st.questions)}${sec("issues", "Issues", st.issues)}${sec("now", "Now", st.now)}</div>` : "";
-  const inner = body + kids.map(k => node(k, id)).join("");
+  const inner = kids.map(k => node(k, id)).join("");
   const cls = `node ${n.kind}` + (filter === "q" && !n.q ? " hidden" : "") + (filter === "i" && !n.i ? " hidden" : "");
   if (!expandable) return `<div class="${cls}">${head}</div>`;
   const open = filter !== "all" ? true : (openState[id] ?? false);

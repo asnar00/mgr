@@ -437,6 +437,7 @@ class Handler(BaseHTTPRequestHandler):
                         decisions.append(json.loads(line))
             except (OSError, ValueError):
                 pass
+            decisions = sorted(decisions + mini_decisions(), key=lambda r: r.get("id", ""))
             body = json.dumps({"delegations": recs[::-1], "decisions": decisions[::-1][:200], "principles": principles},
                               ensure_ascii=False).encode()
             ctype = "application/json; charset=utf-8"
@@ -603,6 +604,23 @@ def suggest_request(items):
     tmp.write_text(json.dumps({"id": rid, "at": time.time(), "items": items}, ensure_ascii=False))
     tmp.replace(SUGGEST / "request.json")
     return rid
+
+
+_mini_dec = {"at": 0, "recs": []}
+
+
+def mini_decisions():
+    """The mini steward's decision log (~/steward/decisions.jsonl there), over the shared ssh connection, cached
+    a minute."""
+    if time.time() - _mini_dec["at"] > 60:
+        _mini_dec["at"] = time.time()
+        try:
+            r = subprocess.run(MINI_SSH + [MINI, "cat ~/steward/decisions.jsonl 2>/dev/null"],
+                               capture_output=True, text=True, timeout=15)
+            _mini_dec["recs"] = [json.loads(l) for l in r.stdout.splitlines() if l.strip()]
+        except Exception:
+            pass
+    return _mini_dec["recs"]
 
 
 def type_into(project, prompt):

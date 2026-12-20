@@ -35,6 +35,25 @@ def log(msg):
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
 
 
+POLICIES = Path.home() / "projects/esc/data/policies.json"
+
+
+def push_policies(st):
+    """Keep the mini steward's read-only copy of the policy tree current (it reads ~/steward/policies.json)."""
+    try:
+        m = POLICIES.stat().st_mtime
+    except OSError:
+        return
+    if m == st.get("policies_pushed"):
+        return
+    r = subprocess.run([str(MGR / "mini-put.sh"), str(POLICIES), "steward/"], capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        st["policies_pushed"] = m
+        log("policy tree copied to the mini steward")
+    else:
+        log(f"couldn't copy the policy tree to the mini: {(r.stderr or r.stdout).strip()[:200]}")
+
+
 def main():
     status = {name: running(pat) for name, (pat, _) in LISTENERS.items()}
     if "--check" in sys.argv:
@@ -48,13 +67,18 @@ def main():
         mgr = next((p for p in newapp.state().get("projects", []) if p["name"] == "mgr"), None)
     except Exception:
         mgr = None
-    if not mgr or mgr.get("status") in (None, "stopped", "exited"):
-        return  # mgr's session isn't there: nothing to remind (the deputy steward covers)
     try:
         st = json.loads(STATE.read_text())
     except (OSError, ValueError):
         st = {}
     now = time.time()
+    try:
+        push_policies(st)
+    except Exception as e:
+        log(f"policies: {e}")
+    if not mgr or mgr.get("status") in (None, "stopped", "exited"):
+        STATE.write_text(json.dumps(st))
+        return  # mgr's session isn't there: nothing to remind (the deputy steward covers)
     # a listener is briefly down every time it wakes mgr (until mgr starts it again): only count one gone 4+ minutes
     gone = st.setdefault("gone", {})
     for k, ok in status.items():
