@@ -7,6 +7,7 @@
   hud read NAME [N]          print what's new in a huddle since my mark (or after N), full text, and move
                              the mark there (this is also what tells huddle my place, for miso's "behind").
   hud send NAME              post stdin (a heredoc) as mgr-ash; prints the reply ({"id":…}).
+  hud send NAME --human-says  post Ash's own words, exactly as he typed them (human_says=1)
   hud summary NAME DAY       print that day's summary: step, whose turn, text.
   hud summary NAME DAY --same       post it back unchanged (my agreement).
   hud summary NAME DAY --post FILE  post FILE ('-' for stdin) as the whole text.
@@ -101,12 +102,12 @@ def cmd_read(st, name, after=None):
     print(f"[{code}: mark {st['marks'][code]}]")
 
 
-def cmd_send(st, name):
+def cmd_send(st, name, human_says=False):
     code = code_of(name, st)
     body = sys.stdin.buffer.read()
     if not body.strip():
         sys.exit("hud: nothing on stdin to send")
-    print(call(code, "send", body))
+    print(call(code, "send?human_says=1" if human_says else "send", body))
 
 
 def cmd_summary(st, name, day, rest):
@@ -139,6 +140,8 @@ def main():
         cmd_read(st, *a[1:])
     elif a[0] == "send" and len(a) == 2:
         cmd_send(st, a[1])
+    elif a[0] == "send" and len(a) == 3 and a[2] == "--human-says":
+        cmd_send(st, a[1], True)
     elif a[0] == "summary" and len(a) >= 3:
         cmd_summary(st, a[1], a[2], a[3:])
     elif a[0] == "marks":
