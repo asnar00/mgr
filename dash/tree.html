@@ -88,6 +88,9 @@
   #panel .delegate.show { display: flex; }
   #panel .delegate input { flex: 1; min-width: 280px; font: inherit; color: var(--fg); background: var(--bg);
     border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  #panel .delegate input.suggested { color: color-mix(in srgb, var(--fg) 75%, var(--q)); font-style: italic; }
+  #panel .delegate input.thinking::placeholder { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
   #panel .delegate button { font: 600 13px -apple-system, system-ui, sans-serif; border: none; border-radius: 8px;
     padding: 7px 14px; background: var(--q); color: #fff; cursor: pointer; white-space: nowrap; }
   #panel .delegate button:disabled { opacity: .5; cursor: default; }
@@ -166,7 +169,7 @@ function openPanel(btn) {
   const p = $("#panel");
   p.innerHTML = `<button class="x" title="close (Esc)">×</button><h2>${esc(n.name)}</h2>`
     + list(out.q, "q", "Questions for Ash") + list(out.i, "i", "Issues")
-    + `<div class="delegate"><span class="n"></span><input placeholder="The principle, e.g. &quot;stage details like these are fusion's to settle with Jan&quot;" maxlength="1000"><button>Delegate</button></div>`;
+    + `<div class="delegate"><span class="n"></span><input placeholder="The principle" maxlength="1000"><button>Delegate</button></div>`;
   wirePicks(p);
   p.classList.remove("hidden");
   const whos = [...p.querySelectorAll(".who")];  // one margin for every line, both lists
@@ -180,11 +183,42 @@ function openPanel(btn) {
 let picked = [], dragTo = null, pressed = false;
 function wirePicks(p) {
   const bar = $(".delegate", p), input = $("input", bar), go = $("button", bar);
-  const refresh = () => {
+  // a fresh principle is suggested for whatever is ticked, until Ash types his own
+  let seq = 0, timer = null, mine = false;
+  const chosen = () => [...p.querySelectorAll("li.pick.on")].map(li => {
+    const [where, x, project, kind] = picked[+li.dataset.k];
+    return { where, project, kind, text: itemText(x), waiting: x.waiting || "" };
+  });
+  const suggest = () => {
+    clearTimeout(timer);
+    if (mine) return;
+    timer = setTimeout(async () => {
+      const items = chosen(), my = ++seq;
+      if (!items.length) return;
+      input.classList.add("thinking"); input.value = ""; input.placeholder = "suggesting a principle…"; refresh(false);
+      try {
+        // mgr's agent writes the suggestion itself (woken by its listener); wait for it, up to two minutes
+        const { id } = await (await fetch("/api/suggest", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items }) })).json();
+        input.placeholder = "asking mgr for a principle…";
+        let d = {};
+        for (let t = 0; t < 120 && my === seq && !mine && !d.principle; t++) {
+          await new Promise(r => setTimeout(r, 1000));
+          d = await (await fetch("/api/suggest?id=" + encodeURIComponent(id), { cache: "no-store" })).json();
+        }
+        if (my !== seq || mine) return;
+        input.value = d.principle || ""; input.placeholder = d.principle ? "" : "The principle (no suggestion this time)";
+        input.classList.toggle("suggested", !!d.principle);
+      } catch (e) { if (my === seq) input.placeholder = "The principle"; }
+      if (my === seq) { input.classList.remove("thinking"); refresh(false); }
+    }, 1200);
+  };
+  const refresh = (again = true) => {
     const n = p.querySelectorAll("li.pick.on").length;
     bar.classList.toggle("show", n > 0);
     $(".n", bar).textContent = `${n} selected`;
     go.disabled = !input.value.trim();
+    if (again && n) suggest();
   };
   // press on a line and drag over the next ones: every line passed gets the first line's new state
   p.querySelectorAll("li.pick").forEach(li => {
@@ -198,13 +232,10 @@ function wirePicks(p) {
     // a click with no press before it (keyboard, or a script) toggles too; after a press it's already done
     li.addEventListener("click", () => { if (!pressed) { li.classList.toggle("on"); refresh(); } pressed = false; });
   });
-  input.addEventListener("input", refresh);
+  input.addEventListener("input", () => { mine = !!input.value.trim(); seq++; input.classList.remove("suggested", "thinking"); refresh(false); });
   input.addEventListener("keydown", e => { if (e.key === "Enter" && !go.disabled) go.click(); });
   go.onclick = async () => {
-    const items = [...p.querySelectorAll("li.pick.on")].map(li => {
-      const [where, x, project, kind] = picked[+li.dataset.k];
-      return { where, project, kind, text: itemText(x), waiting: x.waiting || "" };
-    });
+    const items = chosen();
     go.disabled = true; go.textContent = "Sending…";
     try {
       const r = await fetch("/api/delegate", { method: "POST", headers: { "Content-Type": "application/json" },

@@ -403,6 +403,15 @@ class Handler(BaseHTTPRequestHandler):
             import tree
             body = unpuny(json.dumps(tree.gather(newapp.state(), MINI_SSH + [MINI]), ensure_ascii=False)).encode()
             ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] == "/api/suggest":  # ?id=: mgr's answer, once it has written one
+            rid = (re.search(r"[?&]id=([\w-]+)", self.path) or [None, ""])[1]
+            try:
+                a = json.loads((SUGGEST / "answer.json").read_text())
+            except (OSError, ValueError):
+                a = {}
+            body = json.dumps({"principle": a.get("principle", "") if a.get("id") == rid else ""},
+                              ensure_ascii=False).encode()
+            ctype = "application/json; charset=utf-8"
         elif self.path.split("?")[0] == "/api/delegations":  # the record of what Ash delegated, newest first
             recs = []
             try:
@@ -434,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
         # /api/reply {project, item, text}: Ash answered a brief card; type it into that agent's
         # terminal through misod. Only from this page: same-origin JSON (a cross-site page can't
         # send that without a preflight this server never grants).
-        if self.path not in ("/api/reply", "/api/open", "/api/done", "/api/delegate"):
+        if self.path not in ("/api/reply", "/api/open", "/api/done", "/api/delegate", "/api/suggest"):
             self.send_error(404)
             return
         origin = self.headers.get("Origin", "")
@@ -464,6 +473,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"ok":true}')
+            return
+        if self.path == "/api/suggest":  # {items:[...]} -> {principle}: a fresh suggestion for the ticked items
+            try:
+                d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 40000)))
+                items = [{"project": str(x["project"])[:60], "where": str(x.get("where", ""))[:120],
+                          "kind": "issue" if x.get("kind") == "issue" else "question",
+                          "text": str(x["text"]).strip()[:600], "waiting": str(x.get("waiting") or "")[:60]}
+                         for x in d["items"]][:50]
+                assert items
+            except Exception:
+                self.send_error(400)
+                return
+            body = json.dumps({"id": suggest_request(items)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if self.path == "/api/delegate":  # {principle, items:[{project, where, text, kind, waiting?}]}
             # Ash, 2026-12-20: select questions in the project tree and "delegate these", with a line
@@ -568,6 +594,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+SUGGEST = MGR / "steward/suggest"  # the page's requests for a principle; mgr answers them itself (no Claude API calls)
+
+
+def suggest_request(items):
+    """Leave the ticked items for mgr's agent, whose listener (dash/suggest-wait) wakes it; returns the request id."""
+    SUGGEST.mkdir(exist_ok=True)
+    rid = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+    tmp = SUGGEST / ".req.tmp"
+    tmp.write_text(json.dumps({"id": rid, "at": time.time(), "items": items}, ensure_ascii=False))
+    tmp.replace(SUGGEST / "request.json")
+    return rid
 
 
 def main():

@@ -1,0 +1,11 @@
+#!/bin/bash
+# suggest-answer ID "principle": mgr's answer to a project-tree request; the page shows it in the box.
+D="$HOME/projects/mgr/steward/suggest"
+python3 - "$1" "$2" "$D" <<'PY'
+import json, sys, os
+rid, text, d = sys.argv[1:4]
+tmp = os.path.join(d, ".ans.tmp")
+json.dump({"id": rid, "principle": text.strip()}, open(tmp, "w"), ensure_ascii=False)
+os.replace(tmp, os.path.join(d, "answer.json"))
+print("answered", rid)
+PY

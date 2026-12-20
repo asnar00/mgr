@@ -1,0 +1,22 @@
+#!/bin/bash
+# mgr's listener for the project tree's "suggest a principle" requests (Ash, 2026-12-20: no Claude API calls;
+# mgr's agent answers itself). Run as a background command: waits for a request not yet answered, prints it, exits.
+# Answer with: dash/suggest-answer ID "the principle"
+D="$HOME/projects/mgr/steward/suggest"
+mkdir -p "$D"
+while :; do
+  if [ -f "$D/request.json" ]; then
+    rid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$D/request.json" 2>/dev/null)
+    done_id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("id",""))' "$D/answer.json" 2>/dev/null)
+    seen=$(cat "$D/.seen" 2>/dev/null)
+    if [ -n "$rid" ] && [ "$rid" != "$done_id" ] && [ "$rid" != "$seen" ]; then
+      sleep 1.5   # Ash may still be ticking: take the latest
+      rid=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$D/request.json")
+      echo "$rid" > "$D/.seen"
+      echo "[suggest request] answer with: ~/projects/mgr/dash/suggest-answer $rid \"principle\""
+      cat "$D/request.json"; echo
+      exit 0
+    fi
+  fi
+  sleep 1
+done
