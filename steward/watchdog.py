@@ -55,7 +55,15 @@ def main():
     except (OSError, ValueError):
         st = {}
     now = time.time()
-    missing = [k for k, ok in status.items() if not ok and now - st.get(k, 0) >= QUIET_S]
+    # a listener is briefly down every time it wakes mgr (until mgr starts it again): only count one gone 4+ minutes
+    gone = st.setdefault("gone", {})
+    for k, ok in status.items():
+        if ok:
+            gone.pop(k, None)
+        else:
+            gone.setdefault(k, now)
+    missing = [k for k, ok in status.items()
+               if not ok and now - gone[k] >= 4 * 60 and now - st.get(k, 0) >= QUIET_S]
     if missing:
         import morning
         cmds = "; ".join(f"{k}: `{LISTENERS[k][1]}`" for k in missing)
