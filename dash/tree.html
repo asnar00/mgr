@@ -85,7 +85,13 @@
     border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
   #panel .delegate { position: sticky; bottom: -16px; margin: 12px -18px -16px; padding: 10px 18px 12px;
     background: var(--card); border-top: 1px solid var(--line); display: none; gap: 8px; align-items: center; }
-  #panel .delegate.show { display: flex; }
+  #panel .delegate.show { display: flex; flex-direction: column; align-items: stretch; }
+  #panel .delegate .row { display: flex; gap: 8px; align-items: center; }
+  #panel .delegate .acts { justify-content: flex-end; flex-wrap: wrap; }
+  #panel .delegate button.ok { background: var(--ok); }
+  #panel .delegate button.bad { background: var(--i); }
+  #panel .delegate button.quiet { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--line); }
+  #panel li.pick.done { opacity: .45; }
   #panel .delegate input { flex: 1; min-width: 280px; font: inherit; color: var(--fg); background: var(--bg);
     border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
   #panel .delegate input.suggested { color: color-mix(in srgb, var(--fg) 75%, var(--q)); font-style: italic; }
@@ -181,7 +187,15 @@ function openPanel(btn) {
   const p = $("#panel");
   p.innerHTML = `<button class="x" title="close (Esc)">×</button><h2>${esc(n.name)}</h2>`
     + list(out.q, "q", "Questions for Ash") + list(out.i, "i", "Issues")
-    + `<div class="delegate"><span class="n"></span><input placeholder="The principle" maxlength="1000"><button>Delegate</button></div>`;
+    + `<div class="delegate"><div class="row"><span class="n"></span><input placeholder="A rule to delegate by, or your answer" maxlength="2000"></div>`
+    + `<div class="row acts">`
+    + `<button data-a="yes" class="ok" title="Yes: the agent gets your yes (anything in the box comes along as a note)">Yes</button>`
+    + `<button data-a="no" class="bad" title="No: the agent gets your no (anything in the box comes along as a note)">No</button>`
+    + `<button data-a="answer" data-need="1" title="Send what's in the box to the agent as your answer">Answer</button>`
+    + `<button data-a="delegate" data-need="1" title="The steward decides these by the rule in the box, and the like from now on">Delegate</button>`
+    + `<button data-a="dontcare" class="quiet" title="Below the line: the steward decides, makes a rule, and never shows you such questions again">Don't care</button>`
+    + `<button data-a="chat" class="quiet" title="Open the agent's chat: it explains the context and you talk it through">Chat</button>`
+    + `</div></div>`;
   wirePicks(p);
   p.classList.remove("hidden");
   const whos = [...p.querySelectorAll(".who")];  // one margin for every line, both lists
@@ -194,7 +208,7 @@ function openPanel(btn) {
 }
 let picked = [], dragTo = null, pressed = false;
 function wirePicks(p) {
-  const bar = $(".delegate", p), input = $("input", bar), go = $("button", bar);
+  const bar = $(".delegate", p), input = $("input", bar), acts = [...bar.querySelectorAll(".acts button")];
   // a fresh principle is suggested for whatever is ticked, until Ash types his own
   let seq = 0, timer = null, mine = false;
   const chosen = () => [...p.querySelectorAll("li.pick.on")].map(li => {
@@ -230,7 +244,7 @@ function wirePicks(p) {
     const n = p.querySelectorAll("li.pick.on").length;
     bar.classList.toggle("show", n > 0);
     $(".n", bar).textContent = `${n} selected`;
-    go.disabled = !input.value.trim();
+    acts.forEach(b => b.disabled = b.dataset.need && !input.value.trim());
     if (again && n) suggest();
   };
   // press on a line and drag over the next ones: every line passed gets the first line's new state
@@ -246,18 +260,30 @@ function wirePicks(p) {
     li.addEventListener("click", () => { if (!pressed) { li.classList.toggle("on"); refresh(); } pressed = false; });
   });
   input.addEventListener("input", () => { mine = !!input.value.trim(); seq++; input.classList.remove("suggested", "thinking"); refresh(false); });
-  input.addEventListener("keydown", e => { if (e.key === "Enter" && !go.disabled) go.click(); });
-  go.onclick = async () => {
-    const items = chosen();
-    go.disabled = true; go.textContent = "Sending…";
+  // Enter: Delegate if the box holds mgr's suggested rule untouched, Answer if Ash typed it
+  input.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || !input.value.trim()) return;
+    acts.find(b => b.dataset.a === (mine ? "answer" : "delegate")).click();
+  });
+  const said = {
+    yes: n => `Sent your yes to the agent${n > 1 ? "s" : ""}.`, no: n => `Sent your no to the agent${n > 1 ? "s" : ""}.`,
+    answer: n => `Sent your answer to the agent${n > 1 ? "s" : ""}.`,
+    delegate: n => `Sent ${n} to the steward (mgr). It will decide them by your rule and handle the like from now on.`,
+    dontcare: n => `Sent ${n} to the steward (mgr) as "don't care". It will decide them, make a rule, and not bring you such questions again.`,
+    chat: () => `Opening the chat: the agent will explain the context.`,
+  };
+  acts.forEach(btn => btn.onclick = async () => {
+    const items = chosen(), action = btn.dataset.a;
+    acts.forEach(b => b.disabled = true); const label = btn.textContent; btn.textContent = "Sending…";
     try {
       const r = await fetch("/api/delegate", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ principle: input.value.trim(), items }) });
+        body: JSON.stringify({ action, text: input.value.trim(), items }) });
       const d = await r.json();
       if (!d.ok) throw new Error(d.error || r.status);
-      bar.outerHTML = `<p class="sent">Sent ${items.length} to the steward (mgr), record ${esc(d.id)}. It will decide them by your principle and handle the like from now on.</p>`;
-    } catch (e) { go.disabled = false; go.textContent = "Delegate"; alert("Couldn't send: " + e.message); }
-  };
+      bar.outerHTML = `<p class="sent">${said[action](items.length)} <span class="m">Record ${esc(d.id)}, under "decisions".</span></p>`;
+      p.querySelectorAll("li.pick.on").forEach(li => li.classList.add("done"));
+    } catch (e) { btn.textContent = label; refresh(false); alert("Couldn't send: " + e.message); }
+  });
 }
 document.addEventListener("mouseup", () => { dragTo = null; });
 async function openRecord(btn) {
@@ -272,10 +298,13 @@ async function openRecord(btn) {
       + `${esc(r.agent)}: ${md(r.what)}${r.why ? ` <span class="m">— ${md(r.why)}</span>` : ""}`
       + `${(r.ctx || []).length ? ` <span class="m">[${r.ctx.map(ctx).join(", ")}]</span>` : ""}</li>`).join("")}</ul>`
       : `<p class="m">No decisions yet.</p>`)
-    + `<h2 style="margin-top:18px">Delegated</h2>`
-    + (d.delegations.length ? d.delegations.map(r => `<div class="rec"><div class="m">${esc(r.at)} · to ${esc(r.steward)} · ${esc(r.outcome || "")}</div>`
-      + `<div class="p">“${md(r.principle)}”</div><ul>${r.items.map(i => `<li><span class="who">${esc(i.where || i.project)}</span>${md(i.text)}${i.waiting ? waitTag(i) : ""}${i.decision ? ` → ${md(i.decision)}` : ""}</li>`).join("")}</ul></div>`).join("")
-      : `<p class="m">Nothing delegated yet.</p>`)
+    + `<h2 style="margin-top:18px">Your answers from this page</h2>`
+    + (d.delegations.length ? d.delegations.map(r => { const a = r.action || "delegate";
+      const what = { delegate: "Delegated, with the rule", dontcare: "Don't care", answer: "Answered", yes: "Yes", no: "No", chat: "Chat" }[a] || a;
+      const words = a === "delegate" ? (r.principle || r.text) : r.text;
+      return `<div class="rec"><div class="m">${esc(r.at)} · <b>${esc(what)}</b> · ${esc(r.outcome || "")}</div>`
+      + (words ? `<div class="p">“${md(words)}”</div>` : "") + `<ul>${r.items.map(i => `<li><span class="who">${esc(i.where || i.project)}</span>${md(i.text)}${i.waiting ? waitTag(i) : ""}${i.decision ? ` → ${md(i.decision)}` : ""}</li>`).join("")}</ul></div>`; }).join("")
+      : `<p class="m">Nothing yet.</p>`)
     + (d.principles ? `<h3 class="q">Principles</h3><div>${md(d.principles).replace(/\n/g, "<br>")}</div>` : "");
   p.classList.remove("hidden");
   const r = btn.getBoundingClientRect(), w = p.offsetWidth;

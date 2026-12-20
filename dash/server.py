@@ -505,44 +505,26 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/api/delegate":  # {principle, items:[{project, where, text, kind, waiting?}]}
-            # Ash, 2026-12-20: select questions in the project tree and "delegate these", with a line
-            # saying the principle; the steward (mgr for now) decides them and the like from then on.
+        if self.path == "/api/delegate":  # {action, text, items:[{project, where, text, kind, waiting?}]}
+            # Ash, 2026-12-20: on ticked questions in the project tree, one of: dontcare (the steward decides
+            # and makes a rule; never shown to Ash again), delegate (Ash's rule, the steward applies it),
+            # answer (Ash's words to the agent), yes, no, chat (open the agent's chat about it).
             try:
                 d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 40000)))
-                principle = str(d["principle"]).strip()[:1000]
+                action = str(d.get("action") or "delegate")
+                text = str(d.get("text", d.get("principle", ""))).strip()[:2000]
                 items = [{"project": str(x["project"])[:60], "where": str(x.get("where", ""))[:120],
                           "kind": "issue" if x.get("kind") == "issue" else "question",
                           "text": str(x["text"]).strip()[:600], "waiting": str(x.get("waiting") or "")[:60]}
                          for x in d["items"]][:50]
-                assert principle and items and all(i["text"] for i in items)
+                assert action in ("dontcare", "delegate", "answer", "yes", "no", "chat")
+                assert items and all(i["text"] for i in items)
+                assert text or action not in ("delegate", "answer")
             except Exception:
-                self.send_error(400, "need a principle and at least one item")
+                self.send_error(400, "need an action, items, and text for delegate or answer")
                 return
-            rec = {"id": time.strftime("%Y%m%d-%H%M%S"), "at": time.strftime("%Y-%m-%d %H:%M"), "by": "ash",
-                   "steward": "mgr", "principle": principle, "items": items, "outcome": "sent"}
-            lines = "; ".join(f"({n}) {i['where'] or i['project']}, {i['kind']}"
-                              + (f", {i['waiting']} waiting" if i["waiting"] else "") + f": {i['text']}"
-                              for n, i in enumerate(items, 1))
-            prompt = (f"[Ash delegated {len(items)} item(s) to you as steward, from the project tree "
-                      f"(record {rec['id']} in steward/delegations.jsonl). His principle: \"{principle}\"] "
-                      f"Items: {lines}. Decide each by that principle (or have the project's agent decide it), "
-                      f"tell whoever is waiting, have the item taken off its status file, add the principle to "
-                      f"steward/principles.md for the like in future, and log the outcome in the record."
-                      ).replace("\r", " ").replace("\n", " ")
-            sys.path.insert(0, str(MGR / "brief"))
-            import morning  # noqa: E402  (its ws_send talks to misod)
-            try:
-                morning.ws_send({"t": "pty_write", "project": "mgr", "data": prompt})
-                time.sleep(0.8)
-                morning.ws_send({"t": "pty_write", "project": "mgr", "data": "\r"})
-                ok, err = True, ""
-            except Exception as e:
-                ok, err = False, str(e)
-                rec["outcome"] = "not delivered: " + err
-            with open(MGR / "steward/delegations.jsonl", "a") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            body = json.dumps({"ok": ok, "id": rec["id"], "error": err}).encode()
+            ok, err, outcome = act_on_items(action, text, items)
+            body = json.dumps({"ok": ok, "id": outcome.get("id"), "error": err}).encode()
             self.send_response(200 if ok else 502)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -621,6 +603,71 @@ def suggest_request(items):
     tmp.write_text(json.dumps({"id": rid, "at": time.time(), "items": items}, ensure_ascii=False))
     tmp.replace(SUGGEST / "request.json")
     return rid
+
+
+def type_into(project, prompt):
+    """Type a line into a miso project's terminal, then Enter (what miso does with Ash's own answers)."""
+    sys.path.insert(0, str(MGR / "brief"))
+    import morning  # noqa: E402  (its ws_send talks to misod)
+    morning.ws_send({"t": "pty_write", "project": project, "data": prompt.replace("\r", " ").replace("\n", " ")})
+    time.sleep(0.8)
+    morning.ws_send({"t": "pty_write", "project": project, "data": "\r"})
+
+
+def act_on_items(action, text, items):
+    """Carry out Ash's choice on ticked project-tree items; record it in steward/delegations.jsonl."""
+    rec = {"id": time.strftime("%Y%m%d-%H%M%S"), "at": time.strftime("%Y-%m-%d %H:%M"), "by": "ash",
+           "action": action, "principle": text if action == "delegate" else "", "text": text, "items": items,
+           "steward": "mgr" if action in ("dontcare", "delegate") else "", "outcome": "sent"}
+    lines = "; ".join(f"({n}) {i['where'] or i['project']}, {i['kind']}" + (f", {i['waiting']} waiting" if i["waiting"] else "")
+                      + f": {i['text']}" for n, i in enumerate(items, 1))
+    told, err = [], ""
+    try:
+        if action == "delegate":
+            type_into("mgr", f"[Ash delegated {len(items)} item(s) to you as steward, from the project tree (record "
+                      f"{rec['id']} in steward/delegations.jsonl). His principle: \"{text}\"] Items: {lines}. Decide each by "
+                      f"that principle (or have the project's agent decide it), tell whoever is waiting, have the item taken "
+                      f"off its status file, add the principle to the policy tree for the like in future, and log the outcome "
+                      f"in the record.")
+            told = ["mgr"]
+        elif action == "dontcare":
+            type_into("mgr", f"[Ash marked {len(items)} item(s) \"don't care\" in the project tree (record {rec['id']}): below "
+                      f"the line of what he cares about. Decide each yourself as steward (or have the project's agent decide), "
+                      f"write a rule for this kind of question into the policy tree (provenance ash: \"don't care\", with your "
+                      f"wording of the kind), have the items taken off the status files, and from now on settle such questions "
+                      f"without alerting him." + (f" His note: \"{text}\"" if text else "") + f"] Items: {lines}.")
+            told = ["mgr"]
+        else:
+            by_project = {}
+            for i in items:
+                by_project.setdefault(i["project"], []).append(i)
+            known = newapp.projects()
+            for project, its in by_project.items():
+                qs = "; ".join(f"\"{i['text']}\"" + (f" ({i['waiting']} is waiting)" if i["waiting"] else "") for i in its)
+                if project not in known:
+                    raise RuntimeError(f"{project} isn't a miso project")
+                if action == "chat":
+                    type_into(project, f"[Ash, from the project tree: he wants to talk about your {'item' if len(its) == 1 else 'items'} "
+                              f"{qs} and needs more context first. He's opening your chat now: explain what it's about, why "
+                              f"it's his to decide, and the options, briefly, then talk it through with him.]")
+                    try:
+                        newapp.get("/project", name=project)
+                    except Exception:
+                        pass
+                else:
+                    word = {"yes": "Yes", "no": "No"}.get(action, "")
+                    reply = (word + (f". {text}" if text else "")) if word else text
+                    type_into(project, f"[Ash answered from the project tree (record {rec['id']}). Your "
+                              f"{'question' if len(its) == 1 else 'questions'}: {qs}] Ash's answer: {reply} -- Act on it, "
+                              f"tell anyone waiting, and take the {'item' if len(its) == 1 else 'items'} off your .mgr/status.md.")
+                told.append(project)
+        ok = True
+    except Exception as e:
+        ok, err = False, str(e)
+    rec["outcome"] = ("sent to " + ", ".join(told)) if ok else ("not delivered: " + err)
+    with open(MGR / "steward/delegations.jsonl", "a") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return ok, err, rec
 
 
 def main():

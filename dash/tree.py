@@ -4,7 +4,8 @@ subprojects with subprojects) and their progress / issues / questions"), served 
 
 Each agent keeps `.mgr/status.md` in its project folder (format: front matter `parent:` and `updated:`, then
 `## Now`, `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; a question or issue
-starting `[waiting: NAME]` is one another person waits on, listed first and flagged; asked for in the
+starting `[waiting: NAME]` is one another person waits on, listed first and flagged; one question or issue
+per line (Ash, 2026-12-20: several in one line should "appear as separate items"); asked for in the
 forum, #669). Projects come from miso's state (folder and machine); laptop files are read directly, the
 mini's in one ssh call over the shared connection, cached for a minute. A project's place in the tree is
 dash/parents.json (Ash's shape), else its status file's `parent:`, else miso's `ui.parents`, else the top. Subprojects listed in a status file

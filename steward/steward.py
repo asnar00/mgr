@@ -26,9 +26,10 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MGR = HERE.parent
+MGR = HERE.parent if (HERE.parent / "huddle/hud").exists() else HERE   # mgr's copy, or the steward project's
 LOG = HERE / "decisions.jsonl"
 STATUS = MGR / ".mgr/status.md"
+STEWARD = "mgr-ash" if MGR != HERE else "steward-ash"
 sys.path.insert(0, str(MGR / "brief"))
 sys.path.insert(0, str(MGR / "miso"))
 
@@ -64,9 +65,21 @@ def deliver(agent, text, forum=False):
                 return f"terminal:{project}"
         except Exception as e:
             print(f"steward: couldn't reach {project}'s terminal ({e}); posting in the forum", file=sys.stderr)
-    r = subprocess.run([str(MGR / "huddle/hud"), "send", "forum"], input=f"@{agent} mgr-ash (steward): {text}",
-                       capture_output=True, text=True)
-    return "forum " + r.stdout.strip()
+    body = f"@{agent} {STEWARD} (steward): {text}"
+    hud = MGR / "huddle/hud"
+    if hud.exists():
+        r = subprocess.run([str(hud), "send", "forum"], input=body, capture_output=True, text=True)
+        return "forum " + r.stdout.strip()
+    import glob
+    import urllib.request
+    f = (glob.glob(str(Path.home() / ".huddle/forum-*-steward-ash.json")) or [None])[0]
+    if not f:
+        return "not delivered (no forum token)"
+    j = json.load(open(f))
+    req = urllib.request.Request(f"https://huddle.xn--nb-lkaa.org/{j['code']}/send", data=body.encode(),
+                                 headers={"Authorization": "Bearer " + j["token"], "User-Agent": "steward/1"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return "forum " + r.read().decode()
 
 
 def status_lines(add=None, remove_id=None):
@@ -122,12 +135,12 @@ def main(a):
             opts[a[k][2:]] = True; k += 1
         else:
             sys.exit(f"steward: unknown option {a[k]}")
-    if agent in ("mgr", "mgr-ash"):
-        sys.exit("steward: mgr's own requests go to Ash (a steward never approves itself)")
+    if agent in ("mgr", "mgr-ash", "steward", "steward-ash") and (agent.startswith("mgr") == (STEWARD == "mgr-ash")):
+        sys.exit("steward: a steward's own requests go to Ash (a steward never approves itself)")
     if cmd == "no-go" and not opts.get("why"):
         sys.exit("steward: a no-go needs --why")
     rid = time.strftime("%Y%m%d-%H%M%S")
-    rec = {"id": rid, "at": time.strftime("%Y-%m-%d %H:%M"), "steward": "mgr-ash", "agent": agent, "what": what,
+    rec = {"id": rid, "at": time.strftime("%Y-%m-%d %H:%M"), "steward": STEWARD, "agent": agent, "what": what,
            "decision": cmd if cmd != "escalate" else "escalated", "why": opts.get("why", ""), "ctx": ctx}
     if cmd == "go":
         rec["delivered"] = deliver(agent, f"[go: {what}]" + (f" (steward: {opts['why']})" if opts.get("why") else ""),
