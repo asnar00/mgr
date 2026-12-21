@@ -389,7 +389,21 @@ def lid_candidates():
     return (high + ext)[:LID_MAX]
 
 
+HOLD = os.path.expanduser("~/.miso/agents-off")  # Ash, 2026-12-21: agents switched off until a time; no lid moves
+
+
+def held():
+    """True while ~/.miso/agents-off holds a time (epoch seconds, first line) still to come."""
+    try:
+        return time.time() < float(open(HOLD).read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def lidclose():
+    if held():
+        log("lidclose: agents are switched off (~/.miso/agents-off); not moving anyone")
+        return
     names = lid_candidates()
     log(f'lid closing: moving {", ".join(names) or "nobody"} to the mini')
     agents = load()
@@ -418,6 +432,9 @@ def lid_open():
 
 
 def lidopen():
+    if held():
+        log("lidopen: agents are switched off (~/.miso/agents-off); not bringing anyone back")
+        return
     if not lid_open():
         log('woke with the lid closed (a dark wake): agents stay where they are')
         return
