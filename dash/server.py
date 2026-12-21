@@ -104,6 +104,23 @@ def brief():
             "note": f"written {time.strftime('%H:%M', time.localtime(f.stat().st_mtime))}"}
 
 
+@panel("usage", every=120)
+def usage():
+    """Tokens per agent today (usage/tally.py, from the transcripts; price-weighted, in millions)."""
+    try:
+        days = json.loads((Path.home() / ".mgr-usage/days.json").read_text())
+    except (OSError, ValueError):
+        return {"title": "Token use", "status": "warn", "markdown": "No tally yet (usage/tally.py)."}
+    d = max(days); rows = sorted(days[d].items(), key=lambda x: -x[1].get("w", 0))
+    tot = sum(r.get("w", 0) for _, r in rows) / 1e6
+    try: limit = float((Path.home() / ".mgr-usage/limit").read_text().strip())
+    except (OSError, ValueError): limit = 150
+    md = "| agent | M | wakes | people |\n|---|---|---|---|\n" + "\n".join(
+        f"| {p} | {r.get('w',0)/1e6:.1f} | {r.get('wake_turns',0)} | {r.get('person_turns',0)} |" for p, r in rows[:12])
+    return {"title": f"Token use {d}: {tot:.0f}M of {limit:.0f}M", "markdown": md,
+            "status": "bad" if tot > limit else "warn" if tot > 0.7 * limit else "ok"}
+
+
 @panel("mac")
 def mac():
     boot = re.search(r"sec = (\d+)", sh("sysctl -n kern.boottime"))
