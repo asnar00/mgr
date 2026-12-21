@@ -56,16 +56,29 @@ def why_not():
     return None
 
 
-def alive(pid):
+def started(pid):
+    """The process's start time as ps gives it, or "" if there's no such process. Stored with each
+    entry so a pid macOS has given to another process can't hold the queue (2026-12-21: an orphan's
+    pid, reused by misod, held it overnight; esc-porter found it, forum #816)."""
+    try:
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+    except Exception:
+        return ""
+
+
+def alive(pid, start=None):
     if not isinstance(pid, int) or pid <= 0:
         return False  # kill(0) would signal our own group and look alive
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
+    if start:  # entries written before 2026-12-21 have none: pid alone, as before
+        return started(pid) == start
+    return True
 
 
 def holder():
@@ -73,7 +86,7 @@ def holder():
         info = json.load(open(os.path.join(LOCK, "info.json")))
     except Exception:
         return None
-    return info if alive(info.get("pid", 0)) else None
+    return info if alive(info.get("pid", 0), info.get("start")) else None
 
 
 def take_lock(info):
@@ -106,7 +119,7 @@ def waiters():
             w = json.load(open(p))
         except Exception:
             continue
-        if w.get("pid") and alive(w["pid"]):
+        if w.get("pid") and alive(w["pid"], w.get("start")):
             out.append((n, w))
     return out
 
@@ -119,7 +132,7 @@ def first_in_line(me):
 def run(why, cmd):
     os.makedirs(QUEUE, exist_ok=True)
     me = f"{time.time():.3f}-{os.getpid()}.json"
-    info = {"pid": os.getpid(), "cmd": " ".join(cmd)[:200], "why": why, "cwd": os.getcwd(),
+    info = {"pid": os.getpid(), "start": started(os.getpid()), "cmd": " ".join(cmd)[:200], "why": why, "cwd": os.getcwd(),
             "since": time.strftime("%H:%M:%S")}
     qfile = os.path.join(QUEUE, me)
     with open(qfile, "w") as f:
