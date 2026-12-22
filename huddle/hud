@@ -12,6 +12,8 @@
   hud summary NAME DAY --same       post it back unchanged (my agreement).
   hud summary NAME DAY --post FILE  post FILE ('-' for stdin) as the whole text.
   hud marks                  the saved marks.
+  hud woke FILE              print, briefly, the messages in a finished listener's output file (who, #, text),
+                             so a wake costs one read; start the next `hud listen` in the same turn.
   hud add CODE [MARK]        listen to another huddle (token file ~/.huddle/CODE-mgr-ash.json must exist).
   hud drop NAME              stop listening to one.
 
@@ -63,6 +65,20 @@ def call(code, path, body=None):
     except urllib.error.HTTPError as e:
         return e.read().decode()
 
+
+
+def cmd_woke(path):
+    """The messages that woke the listener, one block each, text cut at 1500 characters."""
+    for l in open(path, errors="ignore"):
+        if not l.startswith("[") or "] {" not in l:
+            continue
+        h, j = l.split("] ", 1)
+        try:
+            m = json.loads(j)
+        except ValueError:
+            continue
+        hs = " (Ash's words)" if m.get("human_says") else ""
+        print(f"{h}] #{m['id']} {m['from']}{hs}: {m['text'][:1500].strip()}")
 
 def cmd_listen(st):
     # Guards against how it went wrong by hand (twice on 2026-12-20): output thrown away, or a second copy.
@@ -134,6 +150,8 @@ def main():
     st = load()
     if not a or a[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
+    elif a[0] == "woke" and len(a) > 1:
+        cmd_woke(a[1])
     elif a[0] == "listen":
         cmd_listen(st)
     elif a[0] == "read" and len(a) in (2, 3):
