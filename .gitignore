@@ -41,3 +41,4 @@ steward/.watchdog.json
 steward/watchdog.log
 standby/pull.log
 usage/tally.log
+publish/*.before-*
