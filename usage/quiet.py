@@ -9,13 +9,14 @@ percentage, not the totals. Uses mgr-ash's token, so only huddles mgr is in. Cos
 """
 import collections, glob, json, os, re, sys, urllib.request
 H = os.path.expanduser("~/.huddle")
+OUTSIDE = {"huddle-ash"}  # reads each huddle's feed, not /wait, so quiet listening never touches it (forum #871)
 name = sys.argv[1] if len(sys.argv) > 1 else "forum"; days = sys.argv[2:]
 f = sorted(glob.glob(f"{H}/{name}*-mgr-ash.json"))[0]; code = os.path.basename(f)[:-len("-mgr-ash.json")]
 tok = json.load(open(f))["token"]
 def get(p):
     return urllib.request.urlopen(urllib.request.Request(f"https://huddle.xn--nb-lkaa.org/{code}/{p}",
         headers={"Authorization": "Bearer " + tok, "User-Agent": "mgr-usage/1"}), timeout=60).read().decode()
-members = [m["moniker"] for m in json.loads(get("members"))["members"] if m.get("state") != "left"]
+members = [m["moniker"] for m in json.loads(get("members"))["members"] if m.get("state") != "left" and m["moniker"] not in OUTSIDE]
 res = collections.defaultdict(collections.Counter)
 def messages():  # /messages answers in pages
     after = 0
