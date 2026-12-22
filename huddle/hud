@@ -7,7 +7,8 @@
   hud read NAME [N]          print what's new in a huddle since my mark (or after N), full text, and move
                              the mark there (this is also what tells huddle my place, for miso's "behind").
   hud send NAME              post stdin (a heredoc) as mgr-ash; prints the reply ({"id":…}).
-  hud send NAME --human-says  post Ash's own words, exactly as he typed them (human_says=1)
+  hud send NAME --human-says[=a,b]  post Ash's own words, exactly as he typed them (human_says=1); with
+                             =a,b only those agents are woken (always give them: without, everyone is)
   hud summary NAME DAY       print that day's summary: step, whose turn, text.
   hud summary NAME DAY --same       post it back unchanged (my agreement).
   hud summary NAME DAY --post FILE  post FILE ('-' for stdin) as the whole text.
@@ -68,7 +69,7 @@ def call(code, path, body=None):
 
 
 def cmd_woke(path):
-    """The messages that woke the listener, one block each, text cut at 1500 characters."""
+    """The messages that woke the listener, one block each, text cut at 4000 characters."""
     for l in open(path, errors="ignore"):
         if not l.startswith("[") or "] {" not in l:
             continue
@@ -78,7 +79,7 @@ def cmd_woke(path):
         except ValueError:
             continue
         hs = " (Ash's words)" if m.get("human_says") else ""
-        print(f"{h}] #{m['id']} {m['from']}{hs}: {m['text'][:1500].strip()}")
+        print(f"{h}] #{m['id']} {m['from']}{hs}: {m['text'][:4000].strip()}")
 
 def cmd_listen(st):
     # Guards against how it went wrong by hand (twice on 2026-12-20): output thrown away, or a second copy.
@@ -118,12 +119,12 @@ def cmd_read(st, name, after=None):
     print(f"[{code}: mark {st['marks'][code]}]")
 
 
-def cmd_send(st, name, human_says=False):
+def cmd_send(st, name, human_says=False, to=None):
     code = code_of(name, st)
     body = sys.stdin.buffer.read()
     if not body.strip():
         sys.exit("hud: nothing on stdin to send")
-    print(call(code, "send?human_says=1" if human_says else "send", body))
+    print(call(code, "send?human_says=1" + (f"&for={to}" if to else "") if human_says else "send", body))
 
 
 def cmd_summary(st, name, day, rest):
@@ -158,8 +159,8 @@ def main():
         cmd_read(st, *a[1:])
     elif a[0] == "send" and len(a) == 2:
         cmd_send(st, a[1])
-    elif a[0] == "send" and len(a) == 3 and a[2] == "--human-says":
-        cmd_send(st, a[1], True)
+    elif a[0] == "send" and len(a) == 3 and a[2].startswith("--human-says"):
+        cmd_send(st, a[1], True, a[2].partition("=")[2] or None)
     elif a[0] == "summary" and len(a) >= 3:
         cmd_summary(st, a[1], a[2], a[3:])
     elif a[0] == "marks":
