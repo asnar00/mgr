@@ -22,7 +22,7 @@ Known: vert.nøøb.org stays 502 after any restart until Ash unlocks the `spheri
   minirestart.py --check    say what it would do, change nothing
 Log: restart/minirestart.log.
 """
-import json, subprocess, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -102,7 +102,7 @@ def ask_for_go():
     morning.ws_send({"t": "pty_write", "project": "mgr", "data":
         "[monthly mini restart due] Ask Ash for his go with a go-request line (sites and huddle are away a minute or "
         "two; vert needs its drive unlocked by hand after). Not while people are busy in a huddle or anything is live. "
-        "On his go, run restart/minirestart.py --now."})
+        "On his go, run python3 restart/minirestart.py --now."})
     time.sleep(1)
     morning.ws_send({"t": "pty_write", "project": "mgr", "data": "\r"})
     log("monthly mini restart: due, asked mgr's agent to get Ash's go")
