@@ -16,7 +16,7 @@ tok = json.load(open(f))["token"]
 def get(p):
     return urllib.request.urlopen(urllib.request.Request(f"https://huddle.xn--nb-lkaa.org/{code}/{p}",
         headers={"Authorization": "Bearer " + tok, "User-Agent": "mgr-usage/1"}), timeout=60).read().decode()
-members = [m["moniker"] for m in json.loads(get("members"))["members"] if m.get("state") != "left" and m["moniker"] not in OUTSIDE]
+members = [m["moniker"] for m in json.loads(get("members"))["members"] if m.get("state") != "left"]
 res = collections.defaultdict(collections.Counter)
 def messages():  # /messages answers in pages
     after = 0
@@ -32,7 +32,7 @@ for m in messages():
     if not only:  # since 21 Dec several @names at the start also wake only those: apply today's rule throughout
         lead = re.match(r"\s*((?:@[\w-]+[\s,:]*(?:and\s+)?)+)", t)
         only = [x for x in re.findall(r"@([\w-]+)", lead.group(1)) if x in members] if lead else None
-    to = [x for x in (only or members) if x != m["from"]]
+    to = [x for x in (only or members) if x != m["from"] and x not in OUTSIDE]
     person = bool(m.get("human_says")) or m["from"] not in members
     named = [x for x in to if re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", t)]
     c = res[d]; c["messages"] += 1; c["deliveries"] += len(to)
