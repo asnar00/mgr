@@ -45,6 +45,26 @@ def scan(since):
     for (d, p), c in res.items(): out[d][p] = {k: round(v) for k, v in c.items()}
     return out
 
+def huddle_wakes(today):
+    """Today's wakes per agent per huddle, from huddle's own counts (/account/wakes). Those are totals per
+    huddle over the days it keeps, so the first run of each day (UTC) saves them as a baseline to take away."""
+    import urllib.parse, urllib.request
+    key = open(os.path.join(HOME, ".huddle/human-key")).read().strip()
+    req = urllib.request.Request("https://huddle.xn--nb-lkaa.org/account/wakes", headers={"User-Agent": "mgr-usage/1"},
+                                 data=urllib.parse.urlencode({"human_key": key}).encode())
+    now = {a["moniker"]: {h["huddle"]: h["times"] for h in a["huddles"]} for a in json.load(urllib.request.urlopen(req, timeout=20))["agents"]}
+    f = os.path.join(OUT, "wakes-base.json")
+    try: base = json.load(open(f))
+    except (OSError, ValueError): base = {}
+    if base.get("day") != today:
+        base = {"day": today, "at": time.strftime("%H:%M", time.gmtime()), "agents": now}
+        with open(f, "w") as o: json.dump(base, o)
+    out = {}
+    for m, hs in now.items():
+        d = {h: n - base["agents"].get(m, {}).get(h, 0) for h, n in hs.items()}
+        out[m] = {h: n for h, n in sorted(d.items(), key=lambda x: -x[1]) if n > 0}
+    return {"day": today, "since": base["at"], "agents": out}
+
 def main():
     if "--scan" in sys.argv:  # the mini's half, run there
         json.dump(scan(sys.argv[-1]), sys.stdout); return
@@ -68,6 +88,12 @@ def main():
         print(time.strftime("%FT%T"), "mini scan failed:", e, file=sys.stderr)
     tmp = os.path.join(OUT, "days.json.tmp"); json.dump(days, open(tmp, "w")); os.replace(tmp, os.path.join(OUT, "days.json"))
     today = time.strftime("%Y-%m-%d", time.gmtime()); tot = sum(v.get("w", 0) for v in days.get(today, {}).values()) / 1e6
+    try:
+        hw = huddle_wakes(today)
+        with open(os.path.join(OUT, "wakes.json.tmp"), "w") as o: json.dump(hw, o)
+        os.replace(os.path.join(OUT, "wakes.json.tmp"), os.path.join(OUT, "wakes.json"))
+    except Exception as e:
+        print(time.strftime("%FT%T"), "huddle wakes failed:", type(e).__name__, file=sys.stderr)
     try: limit = float(open(os.path.join(OUT, "limit")).read().strip())
     except (OSError, ValueError): limit = 150
     flag = os.path.join(OUT, "alerted-" + today)

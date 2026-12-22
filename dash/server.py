@@ -115,8 +115,15 @@ def usage():
     tot = sum(r.get("w", 0) for _, r in rows) / 1e6
     try: limit = float((Path.home() / ".mgr-usage/limit").read_text().strip())
     except (OSError, ValueError): limit = 150
-    md = "| agent | M | wakes | people |\n|---|---|---|---|\n" + "\n".join(
-        f"| {p} | {r.get('w',0)/1e6:.1f} | {r.get('wake_turns',0)} | {r.get('person_turns',0)} |" for p, r in rows[:12])
+    try:
+        hw = json.loads((Path.home() / ".mgr-usage/wakes.json").read_text())
+    except (OSError, ValueError):
+        hw = {}
+    by = hw.get("agents", {}) if hw.get("day") == d else {}
+    def woke(p):  # the two huddles that woke it most today
+        return ", ".join(f"{h} {n}" for h, n in list(by.get(p[2:].replace("ftr-", "") + "-ash", {}).items())[:2])
+    md = "| agent | M | wakes | people | session | woken by |\n|---|---|---|---|---|---|\n" + "\n".join(
+        f"| {p} | {r.get('w',0)/1e6:.1f} | {r.get('wake_turns',0)} | {r.get('person_turns',0)} | {r.get('ctx',0)//1000}k | {woke(p)} |" for p, r in rows[:12])
     return {"title": f"Token use {d}: {tot:.0f}M of {limit:.0f}M", "markdown": md,
             "status": "bad" if tot > limit else "warn" if tot > 0.7 * limit else "ok"}
 
