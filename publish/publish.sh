@@ -17,7 +17,7 @@ while read -r name file; do
   sum=$(shasum -a 256 "$file" | cut -c1-64)
   [[ -f .sent/$name && $(<.sent/$name) == $sum ]] && continue
   out=$(curl -s --max-time 30 -X POST "https://huddle.xn--nb-lkaa.org/files/$name" \
-    -H "Authorization: Bearer $(<$key)" --data-binary @"$file")
+    -K <(printf 'header = "Authorization: Bearer %s"\n' "$(<$key)") --data-binary @"$file")
   if [[ $out == *'"link"'* ]]; then
     print -r -- $sum > .sent/$name; echo "$(date '+%F %T') published $name"
   else

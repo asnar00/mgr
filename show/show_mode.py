@@ -109,10 +109,11 @@ def power():
 def post(text):
     try:
         tok = json.load(open(Path.home() / ".huddle/forum-4nfna2-mgr-ash.json"))["token"]
-        r = subprocess.run(["curl", "-s", "--max-time", "15", "https://huddle.xn--nb-lkaa.org/forum-4nfna2/send",
-                            "-H", f"Authorization: Bearer {tok}", "--data-binary", "@-"],
-                           input=text, capture_output=True, text=True, timeout=20)
-        return '"id"' in r.stdout
+        # urllib, not curl: a token on a command line shows in the process list
+        import urllib.request
+        req = urllib.request.Request("https://huddle.xn--nb-lkaa.org/forum-4nfna2/send", data=text.encode(),
+                                     headers={"Authorization": "Bearer " + tok, "User-Agent": "mgr-show/1"})
+        return '"id"' in urllib.request.urlopen(req, timeout=20).read().decode()
     except Exception:
         return False
 

@@ -28,7 +28,7 @@ PY
 TS=(); for c in "${CS[@]}"; do T=$(tok "$c") || { echo "no token for $c"; exit 2; }; TS+=("$T"); done
 while :; do
   for ((i = 0; i < N; i++)); do
-    C=${CS[$i]}; OUT=$(curl -s --max-time 12 "https://huddle.xn--nb-lkaa.org/$C/wait?named=1&after=${AS[$i]}" -H "Authorization: Bearer ${TS[$i]}") || { sleep 1; continue; }
+    C=${CS[$i]}; OUT=$(curl -s --max-time 12 -K <(printf 'header = "Authorization: Bearer %s"\n' "${TS[$i]}") "https://huddle.xn--nb-lkaa.org/$C/wait?named=1&after=${AS[$i]}") || { sleep 1; continue; }
     case "$OUT" in '{"id":'*) ;; '') continue ;; *) sleep 5; continue ;; esac
     AS[$i]=$(printf '%s\n' "$OUT" | tail -1 | sed 's/^{"id":\([0-9]*\).*/\1/')
     save_marks
