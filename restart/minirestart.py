@@ -17,7 +17,7 @@ can watch the mini come back. It does what was done by hand on 2026-12-15:
 Known: vert.nøøb.org stays 502 after any restart until Ash unlocks the `spherical` volume by hand
 (by Ash's choice), and the WhatsApp bridge may wait on a macOS prompt at the mini's screen.
 
-  minirestart.py            the scheduled run (first week of the month only)
+  minirestart.py            the scheduled run (first week of the month only): asks for Ash's go, doesn't restart
   minirestart.py --now      run it now, whatever the date
   minirestart.py --check    say what it would do, change nothing
 Log: restart/minirestart.log.
@@ -95,10 +95,26 @@ def post(text):
         log(f"forum post failed: {e}")
 
 
+def ask_for_go():
+    """The month's restart is due: have mgr's agent ask Ash. It runs `minirestart.py --now` on his go."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "brief"))
+    import morning
+    morning.ws_send({"t": "pty_write", "project": "mgr", "data":
+        "[monthly mini restart due] Ask Ash for his go with a go-request line (sites and huddle are away a minute or "
+        "two; vert needs its drive unlocked by hand after). Not while people are busy in a huddle or anything is live. "
+        "On his go, run restart/minirestart.py --now."})
+    time.sleep(1)
+    morning.ws_send({"t": "pty_write", "project": "mgr", "data": "\r"})
+    log("monthly mini restart: due, asked mgr's agent to get Ash's go")
+
+
 def main():
     now, check = "--now" in sys.argv, "--check" in sys.argv
     if not now and not check and datetime.now().day > 7:
         return  # not the first week of the month
+    if not now and not check:  # Ash, 2026-12-22: "yes, but on my go": the schedule only asks
+        ask_for_go()
+        return
     if not mini_up():
         log("mini not answering ssh: not restarting it (the alert watcher deals with a down mini)")
         return
