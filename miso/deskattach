@@ -54,7 +54,8 @@ rm -f "$rf"
 # Otherwise the folder's newest conversation, by its id: `--continue` skips one "another session
 # started" and drops to the shell (esc-native's agent, 2026-12-17; Ash 2026-12-20)
 if [[ -z $MISO_RESUME ]]; then
-  newest=$(ls -t ~/.claude/projects/"$MISO_CONVS"/*.jsonl(N) 2>/dev/null | head -1)
+  convs=(~/.claude/projects/"$MISO_CONVS"/*.jsonl(Nom))  # newest first; none in a new folder (`ls` with no match listed the folder itself)
+  newest=$convs[1]
   [[ -n $newest ]] && export MISO_RESUME="${newest:t:r}"
 fi
 # A twin gets a session of its own (<name>.mirror.sock), so it never attaches to an older
