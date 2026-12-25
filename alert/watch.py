@@ -73,20 +73,34 @@ def online():
     return any(http_ok(u, 8)[0] for u in ONLINE)
 
 
+DISK_MIN_GB = 5   # the mini's disk filled on 2026-12-24 (ftr's test profiles); say so before it's full
+
+
 def ssh_ok():
+    """((ok, detail) for ssh, (ok, detail) for the mini's free disk space or None): one connection for both."""
     try:
-        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(), "true"],
-                           capture_output=True, timeout=25)
-        return r.returncode == 0, "ok" if r.returncode == 0 else f"exit {r.returncode}"
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(),
+                            "df -k /System/Volumes/Data | tail -1"], capture_output=True, text=True, timeout=25)
     except subprocess.TimeoutExpired:
-        return False, "timeout"
+        return (False, "timeout"), None
+    if r.returncode != 0:
+        return (False, f"exit {r.returncode}"), None
+    try:
+        gb = int(r.stdout.split()[3]) / 1048576
+        disk = (gb >= DISK_MIN_GB, f"{gb:.1f} GB free")
+    except (IndexError, ValueError):
+        disk = None
+    return (True, "ok"), disk
 
 
 def check():
     """{name: (ok, detail)} for ssh and each site, or None if the laptop is offline."""
     if not online():
         return None
-    res = {"mini (ssh)": ssh_ok()}
+    ssh, disk = ssh_ok()
+    res = {"mini (ssh)": ssh}
+    if disk:
+        res["mini disk"] = disk
     for name, url in SITES.items():
         ok, detail = http_ok(url)
         if not ok:  # one retry, so a single slow answer isn't a failure
