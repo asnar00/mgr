@@ -1,7 +1,7 @@
 #!/bin/zsh -l
 # deskattach <project> — attach to the persistent chat for <project>, creating
 # it if it doesn't exist: in ~/projects/<project> or ~/<project>, run
-# `claude install` then `claude --dangerously-skip-permissions`.
+# `claude install` then `claude --model claude-opus-5-5 --dangerously-skip-permissions`.
 # Installed on the mini, where `mini --chat` runs it over ssh. dtach only keeps
 # the process alive and draws nothing itself, so iTerm2's own scrollback still
 # works; -r winch makes claude redraw on reattach; -E disables the detach key.
@@ -62,4 +62,4 @@ fi
 # session of the same name running in the served folder.
 sock=~/.dtach/"$name".sock; [[ $dir == ~/mirror/"$name" ]] && sock=~/.dtach/"$name".mirror.sock
 exec dtach -A "$sock" -E -r winch \
-  zsh -lc 'claude install; if [[ -n $MISO_RESUME ]]; then claude --resume "$MISO_RESUME" --dangerously-skip-permissions ${MISO_PROMPT:+"$MISO_PROMPT"}; elif [[ -n $MISO_PROMPT ]]; then claude --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --continue --dangerously-skip-permissions; fi || { ls ~/.claude/projects/"$MISO_CONVS"/*.jsonl >/dev/null 2>&1 || claude --dangerously-skip-permissions "$MISO_FIRST"; }; exec zsh -l'
+  zsh -lc 'claude install; if [[ -n $MISO_RESUME ]]; then claude --model claude-opus-5-5 --resume "$MISO_RESUME" --dangerously-skip-permissions ${MISO_PROMPT:+"$MISO_PROMPT"}; elif [[ -n $MISO_PROMPT ]]; then claude --model claude-opus-5-5 --continue --dangerously-skip-permissions "$MISO_PROMPT"; else claude --model claude-opus-5-5 --continue --dangerously-skip-permissions; fi || { ls ~/.claude/projects/"$MISO_CONVS"/*.jsonl >/dev/null 2>&1 || claude --model claude-opus-5-5 --dangerously-skip-permissions "$MISO_FIRST"; }; exec zsh -l'

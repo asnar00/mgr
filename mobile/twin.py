@@ -295,13 +295,13 @@ def move(name, to, now=False, session=None):
         if to == 'mini':
             ssh("mkdir -p ~/.miso/prompts && cat > ~/.miso/prompts/" + pname + " <<'MGR_EOF'\n" + prompt + "\nMGR_EOF"
                 + (f"\necho {session} > ~/.miso/prompts/{pname}.resume" if session else ''))
-            add = {'t': 'project_add', 'name': pname, 'host': 'mini', 'path': a['mini'], 'command': 'claude'}
+            add = {'t': 'project_add', 'name': pname, 'host': 'mini', 'path': a['mini'], 'command': 'claude --model claude-opus-5-5'}
         else:
             pr = HOME / '.miso' / 'prompts'
             pr.mkdir(parents=True, exist_ok=True)
             (pr / pname).write_text(prompt)
             (pr / 'ready').touch()
-            base = a.get('command', 'claude --dangerously-skip-permissions')
+            base = a.get('command', 'claude --model claude-opus-5-5 --dangerously-skip-permissions')
             # misod appends the prompt and, seeing --resume, doesn't add --continue; the
             # plain command is put back once it has started
             add = {'t': 'project_add', 'name': pname, 'path': str(p['lp']),
@@ -318,7 +318,7 @@ def move(name, to, now=False, session=None):
         ws_send([{'t': 'pty_open', 'project': pname, 'cols': 120, 'rows': 40}])
         if to == 'laptop' and session:
             time.sleep(15)
-            misod('project_set', name=pname, command=a.get('command', 'claude --dangerously-skip-permissions'))
+            misod('project_set', name=pname, command=a.get('command', 'claude --model claude-opus-5-5 --dangerously-skip-permissions'))
         tell_place(name, a, st)
         log(f'{name}: started on the {to}')
     finally:

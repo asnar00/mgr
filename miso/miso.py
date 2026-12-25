@@ -15,7 +15,7 @@
       ~/projects/<project> exists on this Mac the chat runs here; otherwise it
       runs on the mac mini (~/projects/<project> or ~/<project> there) in a
       persistent dtach session that survives SSH drops and sleep. Either way
-      it runs `claude install` and then `claude --dangerously-skip-permissions`.
+      it runs `claude install` and then `claude --model claude-opus-5-5 --dangerously-skip-permissions`.
   miso adopt <name> [URL ...]
       Turn the tab you run it in into the miso chat <name> (e.g. a claude
       session that's already running), and move it into the miso window.
@@ -341,8 +341,8 @@ async def chrome_front(name, urls=()):
 
 # ---------- miso <project> ----------
 
-CLAUDE_CMD = ("claude install; claude --continue --dangerously-skip-permissions"
-              " || claude --dangerously-skip-permissions; exec zsh -l")
+CLAUDE_CMD = ("claude install; claude --model claude-opus-5-5 --continue --dangerously-skip-permissions"
+              " || claude --model claude-opus-5-5 --dangerously-skip-permissions; exec zsh -l")
 
 
 PROMPTS = HERE / "prompts"  # one-shot prompts, read (and deleted) by claude-start
