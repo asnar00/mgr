@@ -73,24 +73,60 @@ def online():
     return any(http_ok(u, 8)[0] for u in ONLINE)
 
 
+MEMORY = {}        # the mini's memory as last read: free_pct, swap_used_mb, swap_total_mb
+MEM_FREE_MIN, SWAP_MAX = 15, 0.85   # tight: under 15% free, or swap over 85% of what's allotted
 DISK_MIN_GB = 5   # the mini's disk filled on 2026-12-24 (ftr's test profiles); say so before it's full
 
 
 def ssh_ok():
-    """((ok, detail) for ssh, (ok, detail) for the mini's free disk space or None): one connection for both."""
+    """((ok, detail) for ssh, (ok, detail) for the mini's free disk space or None): one connection for both.
+    The same call reads free memory and swap into MEMORY (see memory_note)."""
     try:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(),
-                            "df -k /System/Volumes/Data | tail -1"], capture_output=True, text=True, timeout=25)
+                            "df -k /System/Volumes/Data | tail -1; memory_pressure | tail -1; sysctl -n vm.swapusage"], capture_output=True, text=True, timeout=25)
     except subprocess.TimeoutExpired:
         return (False, "timeout"), None
     if r.returncode != 0:
         return (False, f"exit {r.returncode}"), None
+    MEMORY.clear()
+    try:   # "System-wide memory free percentage: 71%" and "total = 4096.00M  used = 2739.56M  free = …"
+        free = re.search(r"free percentage:\s*(\d+)%", r.stdout)
+        sw = re.search(r"total = ([\d.]+)M\s+used = ([\d.]+)M", r.stdout)
+        if free:
+            MEMORY["free_pct"] = int(free.group(1))
+        if sw:
+            MEMORY["swap_used_mb"], MEMORY["swap_total_mb"] = round(float(sw.group(2))), round(float(sw.group(1)))
+    except ValueError:
+        pass
     try:
         gb = int(r.stdout.split()[3]) / 1048576
         disk = (gb >= DISK_MIN_GB, f"{gb:.1f} GB free")
     except (IndexError, ValueError):
         disk = None
     return (True, "ok"), disk
+
+
+def memory_note(st, now):
+    """The mini short of memory isn't "down", so it doesn't text Ash: it's kept in the state for the dashboard, and
+    after 3 tight minutes mgr is told in the forum (at most once an hour) so the cause is found before Claude Code
+    starts stopping agents' listeners there (25 Dec 2026: huddle-ash's all went, and it was deaf for three days)."""
+    if not MEMORY:
+        return
+    tight = MEMORY.get("free_pct", 100) < MEM_FREE_MIN or (
+        MEMORY.get("swap_total_mb") and MEMORY["swap_used_mb"] / MEMORY["swap_total_mb"] > SWAP_MAX)
+    m = st.setdefault("memory", {})
+    m.update(MEMORY, at=now, tight=bool(tight), n=(m.get("n", 0) + 1) if tight else 0)
+    if tight and m["n"] >= DOWN_AFTER and now - m.get("told", 0) >= 3600:
+        m["told"] = now
+        text = (f"@mgr-ash the mini is short of memory: {MEMORY.get('free_pct', '?')}% free, swap "
+                f"{MEMORY.get('swap_used_mb', '?')} of {MEMORY.get('swap_total_mb', '?')} MB, for 3 minutes. "
+                "Look at what's using it before listeners there are stopped.")
+        try:
+            subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "huddle", "hud"), "send", "forum"],
+                           input=text, text=True, capture_output=True, timeout=30)
+        except Exception as e:
+            log(f"memory note not sent: {e}")
+        log(f"mini memory tight: {MEMORY}")
 
 
 def check():
@@ -260,11 +296,6 @@ def room_sync(st, now):
 
 
 def main():
-    try:   # the system-wide mode's housekeeping (a timed show mode ending, the 4-hour reminder): mode/mode.py
-        subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mode", "mode.py"), "tick"],
-                       capture_output=True, timeout=180)
-    except Exception:
-        pass
     if "--test" in sys.argv:
         print(text_ash("mgr: test text from the mac mini watcher. If you got this, alerts will reach you."))
         return
@@ -281,11 +312,22 @@ def main():
             how = text_ash("mgr: test text from the mac mini watcher. If you got this, alerts will reach you.")
             st["last_text"] = {"at": now, "text": "test", "result": how}
             log(f"test text [{how}]")
+        try:   # the system-wide mode's housekeeping, each minute (a timed show mode ending, the 4-hour reminder,
+            # a failed copy to the mini): mode/mode.py
+            subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mode", "mode.py"), "tick"],
+                           capture_output=True, timeout=180)
+        except Exception:
+            pass
         try:
             res = check()
         except Exception as e:  # never die on a bad check
             log(f"check failed: {e}")
             res = {}
+        try:
+            if res:
+                memory_note(st, now)
+        except Exception as e:
+            log(f"memory note failed: {e}")
         msg = step(st, res, now) if res != {} else None
         if res is None and not st.get("_offline_logged"):
             log("laptop offline; not checking")
