@@ -116,6 +116,7 @@
   .job.stuck .jn { color: var(--i); }
   .job.done { color: var(--dim); } .job.done .meter i { opacity: .5; }
   .jmore { font-size: 12px; color: var(--dim); }
+  .job .jx { color: var(--dim); font-size: 12px; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .job .jf { color: var(--dim); white-space: nowrap; }
   details[open] > summary .job.below { display: none; }
   details[open] > summary .jobs:not(:has(.job:not(.below))) { display: none; }
@@ -382,11 +383,15 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closePanel()
 function jobHtml(j) {
   const count = j.state === "done" ? "done" : j.state === "stuck" ? "stuck" : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "";
   const open = j.pct === null && j.state === "going";
-  const tip = j.label + (count ? ` (${count})` : "") + (j.note ? "\n" + j.note : "");
+  const marks = { done: "✓", doing: "…", todo: "·" }, ms = j.milestones || [];
+  const next = ms.find(x => x.state !== "done");
+  const tip = j.label + (count ? ` (${count})` : "") + (j.note ? "\n" + j.note : "")
+    + (ms.length ? "\n" + ms.map(x => `${marks[x.state]} ${x.text}`).join("\n") : "");
   return `<span class="job ${j.state}" title="${esc((j.from ? j.from + ": " : "") + tip)}">`
     + (j.from ? `<span class="jf">${esc(j.from)}</span>` : "") + `<span class="jl">${md(j.label)}</span>`
     + `<span class="meter${open ? " open" : ""}"><i${open || j.state === "stuck" ? "" : ` style="width:${j.pct || 0}%"`}></i></span>`
-    + (count ? `<span class="jn">${count}</span>` : "") + `</span>`;
+    + (count ? `<span class="jn">${count}</span>` : "")
+    + (next && j.state === "going" ? `<span class="jx">${next.state === "doing" ? "on" : "next"}: ${md(next.text)}</span>` : "") + `</span>`;
 }
 
 function node(n, path) {

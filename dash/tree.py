@@ -43,7 +43,10 @@ def parse(text):
             cur = SECTIONS.get(h.group(1).strip().lower())
             continue
         b = re.match(r"\s*[-*]\s+(.*)", line)
-        if cur and b:
+        ms = re.match(r"\s+[-*]\s+\[\s*([xX✓~ ]?)\s*\]\s*(.+)", line) if cur == "jobs" and out["jobs"] else None
+        if ms:   # an indented `- [x] milestone` under a job: kept on the job's line, taken apart in job()
+            out["jobs"][-1] += f"\x1f{ms.group(1).strip().lower() or ' '}{ms.group(2).strip()}"
+        elif cur and b:
             item = b.group(1).strip()
             if not re.match(r"\(?(none|nothing|n/a)\b", item, re.I):  # "None open beyond …" is no question
                 out[cur].append(item)
@@ -66,8 +69,9 @@ def parse(text):
 def job(line):
     """A line of `## Jobs` -> {label, note, done, total, pct, state}. Forms (Ash, 2026-12-28: "jobs in progress by
     label, with some kind of progress meter"): `[3/7] label: note` (steps), `[40%] label`, `[~] label` (going, no
-    measure), `[done] label`, `[stuck] label: why`. No bracket means going, no measure."""
-    j = {"label": line, "note": "", "done": None, "total": None, "pct": None, "state": "going"}
+    measure), `[done] label`, `[stuck] label: why`. No bracket means going, no measure, unless it has milestones (below)."""
+    line, *marks = line.split("\x1f")
+    j = {"label": line, "note": "", "done": None, "total": None, "pct": None, "state": "going", "milestones": []}
     m = re.match(r"\[\s*([^\]]*?)\s*\]\s*(.*)", line)
     if m:
         tag, rest = m.group(1).lower(), m.group(2)
@@ -89,6 +93,18 @@ def job(line):
     if sep and len(lab) <= 60:
         j["label"], j["note"] = lab.strip(), note.strip()
     j["label"] = j["label"].strip().strip("*`")
+    # Milestones (Ash, 2026-12-28: "scoring against a set of milestones", not necessarily accurate): indented lines
+    # under the job, `- [x] reached`, `- [~] in hand` (counts half), `- [ ] to come`. They give the meter when the
+    # job's own tag has no number; an explicit [3/7] or [40%] wins.
+    for mk in marks:
+        j["milestones"].append({"text": mk[1:], "state": {"x": "done", "✓": "done", "~": "doing"}.get(mk[0], "todo")})
+    if j["milestones"] and j["pct"] is None:
+        n = len(j["milestones"])
+        d = sum(1 for x in j["milestones"] if x["state"] == "done")
+        half = sum(1 for x in j["milestones"] if x["state"] == "doing")
+        j["done"], j["total"], j["pct"], j["est"] = d, n, round(100 * (d + 0.5 * half) / n), True
+        if d == n and j["state"] == "going":
+            j["state"] = "done"
     return j
 
 
