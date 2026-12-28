@@ -61,6 +61,13 @@ def items(body):
                 for k, c in zip(head[1:], cells[1:]):
                     if c:
                         node["detail"].append([k, clean(c)])
+                if "owned by" in head:   # a data structure: the line says what's in it; the owner is its tag
+                    k = head.index("owned by")
+                    node["kind"], node["tag"] = "data", clean(cells[k]) if k < len(cells) else ""
+                    node["line"] = clean(cells[-1])
+                    marks = re.findall(r"(?<!\*)\*([^*]+)\*(?!\*)", " ".join(cells[1:]))   # *Same thing twice*: held in two places
+                    if marks:
+                        node["twice"] = clean(marks[0])
                 out.append(node)
             i += 1
             continue

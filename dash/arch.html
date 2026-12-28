@@ -58,6 +58,8 @@
     <button class="f on" data-f="all">all</button>
     <button class="f" data-f="rules" title="the rules: the standard's candidates and the policy tree">rules</button>
     <button class="f" data-f="differs" title="where today's code differs from each project's map">differs</button>
+    <button class="f" data-f="data" title="the data structures each project's map names: who owns, writes and reads each">data</button>
+    <button class="f" data-f="twice" title="data held in two places">held twice</button>
     <button class="f" data-f="ash" title="what's in Ash's own words, or waiting for him">Ash</button>
   </span>
   <input class="find" id="find" placeholder="find…" autocomplete="off">
@@ -78,6 +80,7 @@ const isAsh = n => /^ash/i.test(n.tag || "") || (n.detail || []).some(d => /^ash
 
 function badge(n) {
   const t = n.tag || "";
+  if (n.kind === "data") return (t ? `<span class="b c" title="owned by">${md(t)}</span>` : "") + (n.twice ? `<span class="b d" title="${esc(n.twice)}">held twice</span>` : "");
   if (!t) return "";
   if (/^candidate/i.test(t)) return `<span class="b cand">candidate</span>`;
   if (/^ash/i.test(t)) return `<span class="b ash">${esc(t)}</span>`;
@@ -90,6 +93,8 @@ function keep(n) {   // does this node, or anything under it, pass the filter an
   const self = (() => {
     if (FIND && !(n.title + " " + (n.line || "") + " " + (n.detail || []).map(d => d[1]).join(" ")).toLowerCase().includes(FIND)) return false;
     if (FILTER === "differs") return n.kind === "differs";
+    if (FILTER === "data") return n.kind === "data";
+    if (FILTER === "twice") return !!n.twice;
     if (FILTER === "ash") return isAsh(n) && isLeaf(n);
     return isLeaf(n) || !!FIND;
   })();
@@ -119,7 +124,7 @@ function node(n, path, root) {
 function draw() {
   let roots = DATA.roots;
   if (FILTER === "rules") roots = roots.filter(r => r.title !== "Projects");
-  if (FILTER === "differs") roots = roots.filter(r => r.title === "Projects");
+  if (["differs", "data", "twice"].includes(FILTER)) roots = roots.filter(r => r.title === "Projects");
   document.getElementById("main").innerHTML = roots.map(r => node(r, "")).join("") || `<p class="meta">Nothing matches.</p>`;
   const all = { roots: DATA.roots, children: DATA.roots };
   const proj = DATA.roots.find(r => r.title === "Projects") || { children: [] };
