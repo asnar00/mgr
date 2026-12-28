@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="hops">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<title>hops</title>
+<!-- Hop cards on the phone (Ash, 2026-12-28). A list of finished hops waiting for him; Show me opens the demo in a
+     tab on the laptop; Looks right / Not right go to the laptop, which records the verdict and tells the agent. -->
+<style>
+  :root { --bg:#141414; --fg:#ededed; --dim:#8f8f8f; --line:#2c2c2c; --card:#1c1c1c; --ok:#5fbf6b; --i:#e8935a; --q:#6aa5f0; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.4 -apple-system, system-ui, sans-serif; }
+  header { position:sticky; top:0; z-index:2; background:var(--bg); padding:calc(env(safe-area-inset-top) + 10px) 16px 10px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:10px; }
+  h1 { font-size:22px; margin:0; } #state { color:var(--dim); font-size:13px; flex:1; } #state.bad { color:var(--i); }
+  main { padding:12px 12px calc(env(safe-area-inset-bottom) + 30px); display:flex; flex-direction:column; gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:14px; display:flex; flex-direction:column; gap:9px; }
+  .who { color:var(--dim); font-size:13px; display:flex; gap:8px; } .who b { color:var(--fg); } .who span:last-child { margin-left:auto; }
+  .goal { font-weight:600; font-size:18px; }
+  .see { border-left:3px solid var(--q); padding-left:10px; } .k { display:block; color:var(--dim); font-size:12px; }
+  details { color:var(--dim); font-size:15px; } summary { font-size:13px; }
+  textarea { width:100%; font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:8px 10px; min-height:44px; }
+  .acts { display:flex; gap:8px; } button { font:inherit; font-weight:600; flex:1; min-height:48px; border-radius:12px; background:none; color:var(--fg); border:1.5px solid var(--line); }
+  button.show { color:var(--q); border-color:var(--q); } button.ok { color:var(--ok); border-color:var(--ok); } button.no { color:var(--i); border-color:var(--i); }
+  button:active { opacity:.6; } .msg { color:var(--dim); font-size:13px; min-height:1em; }
+  .card.sent { opacity:.4; } .empty { color:var(--dim); text-align:center; padding:60px 20px; }
+  #alerts { flex:none; min-height:34px; padding:0 12px; font-size:13px; font-weight:500; border-radius:999px; }
+</style>
+<header><h1>hops</h1><span id="state">…</span><button id="alerts" hidden>alerts</button></header>
+<main id="main"><div class="empty">loading…</div></main>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const clock = t => t ? new Date(t * 1000).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" }) : "";
+const post = (path, body) => fetch(path, { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) }).then(r => r.json());
+let vapid = "", typing = false;
+
+function draw(d) {
+  vapid = d.vapid || "";
+  const age = d.now - d.laptop_seen, st = document.getElementById("state");
+  st.textContent = d.laptop_seen ? (age < 90 ? "laptop connected" : `laptop last heard ${clock(d.laptop_seen)}`) : "laptop not heard from yet";
+  st.className = age < 90 ? "" : "bad";
+  if (typing) return;
+  const m = document.getElementById("main");
+  if (!d.cards.length) { m.innerHTML = `<div class="empty">Nothing is waiting for you to look at.</div>`; return; }
+  m.innerHTML = d.cards.map(c => `<div class="card" data-p="${esc(c.project)}" data-id="${esc(c.id)}" data-goal="${esc(c.goal)}">`
+    + `<div class="who"><b>${esc(c.project)}</b><span>${esc(c.job || "")}</span><span>${clock(c.ended)}</span></div>`
+    + `<div class="goal">${esc(c.goal)}</div>`
+    + (c.see ? `<div class="see"><span class="k">what you should see</span>${esc(c.see)}</div>` : "")
+    + (c.report ? `<details><summary>the agent's report</summary>${esc(c.report)}</details>` : "")
+    + `<textarea placeholder="a note (needed for “not right”)"></textarea>`
+    + `<div class="acts">${c.demo ? `<button class="show" data-url="${esc(c.demo)}">Show me</button>` : ""}<button class="ok">Looks right</button><button class="no">Not right</button></div>`
+    + `<div class="msg">${c.demo ? "" : "no demo page given"}</div></div>`).join("");
+}
+async function load() {
+  try {
+    const r = await fetch("/api/cards");
+    if (r.status === 401) { location.reload(); return; }
+    draw(await r.json());
+  } catch (e) { const st = document.getElementById("state"); st.textContent = "can't reach the mini"; st.className = "bad"; }
+}
+document.addEventListener("input", e => { if (e.target.closest(".card")) typing = true; });
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button"), c = e.target.closest(".card");
+  if (!b || !c) return;
+  const msg = c.querySelector(".msg");
+  if (b.classList.contains("show")) {
+    msg.textContent = "asking the laptop…";
+    const r = await post("/api/act", { kind:"show", url:b.dataset.url }).catch(() => ({}));
+    msg.textContent = r.ok ? (r.laptop === "listening" ? "opening on the laptop" : "the laptop isn't answering: " + r.laptop) : "couldn't send it";
+    return;
+  }
+  const verdict = b.classList.contains("ok") ? "ok" : "no", note = c.querySelector("textarea").value.trim();
+  if (verdict === "no" && !note) { msg.textContent = "say what's not right, so the agent can fix it"; c.querySelector("textarea").focus(); return; }
+  const r = await post("/api/act", { kind:"verdict", project:c.dataset.p, id:c.dataset.id, goal:c.dataset.goal, verdict, note }).catch(() => ({}));
+  if (r.ok) { c.classList.add("sent"); msg.textContent = (verdict === "ok" ? "recorded as right" : "sent back to " + c.dataset.p) + (r.laptop === "listening" ? "" : " (" + r.laptop + ")"); typing = false; setTimeout(load, 1200); }
+  else msg.textContent = "couldn't send it; try again";
+});
+
+// alerts: Web Push. On an iPhone this works only once the page is on the home screen (Share > Add to Home Screen).
+const A = document.getElementById("alerts");
+const key = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+async function alertsState() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) { A.hidden = false; A.textContent = "alerts: add to home screen first"; A.disabled = true; return; }
+  const reg = await navigator.serviceWorker.register("/sw.js");
+  const sub = await reg.pushManager.getSubscription();
+  A.hidden = false; A.textContent = sub ? "alerts on" : "turn on alerts"; A.dataset.on = sub ? "1" : "";
+}
+A.onclick = async () => {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    if (A.dataset.on) { const s = await reg.pushManager.getSubscription(); if (s) await s.unsubscribe(); return alertsState(); }
+    if (await Notification.requestPermission() !== "granted") { A.textContent = "alerts refused in Settings"; return; }
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:key(vapid) });
+    const r = await post("/api/subscribe", { subscription:sub.toJSON() });
+    A.textContent = r.ok ? "alerts on" : "alerts: not saved"; A.dataset.on = r.ok ? "1" : "";
+  } catch (e) { A.textContent = "alerts: " + (e.message || e).slice(0, 40); }
+};
+load().then(alertsState); setInterval(load, 8000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</html>

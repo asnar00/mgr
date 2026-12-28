@@ -43,3 +43,4 @@ standby/pull.log
 usage/tally.log
 publish/*.before-*
 arch/consults.jsonl
+phone/sync.log
