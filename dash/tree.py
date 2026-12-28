@@ -278,6 +278,33 @@ def gather(state, ssh):
         nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown", "hops": hs,
                        "status": st, "parent": fixed.get(name) or (st or {}).get("parent") or "",
                        "children": [], "kind": "project", "role": kinds.get(name, "")}
+    # A milestone that is another project's job (Ash, 2026-12-28: "so why didn't the clean-up report as done in the
+    # project tree?": mgr's count was kept by hand while ftr's and music's own jobs had finished). Written
+    # `  - [ ] ftr: Move the player into music` (or `-> ftr: …`): when that project lists a job whose label starts the
+    # same, the milestone takes that job's state, whatever the box says, and the meter is counted again.
+    def same(a, b):
+        a, b = a.strip().lower(), b.strip().lower()
+        return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
+    for nd in list(nodes.values()):
+        for j in (nd["status"] or {}).get("jobs", []):
+            linked = False
+            for m in j["milestones"]:
+                lk = re.match(r"(?:->|→)?\s*([\w:-]+)\s*:\s+(.+)", m["text"])
+                other = nodes.get(lk.group(1)) if lk else None
+                if not other or other is nd or not other.get("status"):
+                    continue
+                for oj in other["status"]["jobs"]:
+                    if same(oj["label"], lk.group(2)):
+                        m["state"] = "done" if oj["state"] == "done" else "doing" if (oj["pct"] or oj["state"] == "going") else "todo"
+                        m["linked"] = f"{lk.group(1)}: {oj['label']}"
+                        linked = True
+                        break
+            if linked and j.get("est"):
+                n = len(j["milestones"])
+                d = sum(1 for x in j["milestones"] if x["state"] == "done")
+                half = sum(1 for x in j["milestones"] if x["state"] == "doing")
+                j["done"], j["total"], j["pct"] = d, n, round(100 * (d + 0.5 * half) / n)
+                j["state"] = "done" if d == n else "going" if j["state"] != "stuck" else "stuck"
     try:  # projects that aren't miso projects here (e.g. Laura's frame:work), status kept by mgr
         extra = {k: v for k, v in json.loads((Path(__file__).parent / "extra.json").read_text()).items()
                  if not k.startswith("_")}
