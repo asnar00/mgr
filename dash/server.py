@@ -398,7 +398,37 @@ def unpuny(text):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_OPTIONS(self):   # only for /mode, asked by fusion's page on the mini's address (see do_GET)
+        if self.path.split("?")[0] != "/mode":
+            self.send_error(404)
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "https://unseen.xn--nb-lkaa.org")
+        self.send_header("Access-Control-Allow-Methods", "GET")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
+        if self.path.split("?")[0] == "/mode":
+            # Ash's mode (dev, rehearsal, show), for fusion's page on unseen's address, which can't read ~/.miso/mode
+            # (fusion-ash, forum #1123, 2026-12-28): in dev an update reloads his page at once, in rehearsal it waits
+            # for a stop, in show never. Only the mode: nothing else of the dashboard is open to another site.
+            try:
+                out = subprocess.run([str(MGR / "mode/mode.py"), "json"], capture_output=True, text=True, timeout=5).stdout.strip()
+                json.loads(out)
+            except Exception:
+                out = json.dumps({"mode": "rehearsal", "error": "unknown"})
+            body = out.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "https://unseen.xn--nb-lkaa.org")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/api/status":
             body, ctype = unpuny(json.dumps(status(), ensure_ascii=False)).encode(), "application/json; charset=utf-8"
         elif self.path.startswith("/paused"):
