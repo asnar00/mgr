@@ -103,21 +103,32 @@
   #panel .delegate .n { color: var(--dim); font-size: 12px; white-space: nowrap; }
   #panel .sent { color: var(--ok); font-size: 13px; margin-top: 10px; }
   /* jobs in progress (Ash, 2026-12-28): a label and a meter each, under the node's heading */
-  .jobs { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 6px 38px; }
-  .job { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; max-width: 100%; }
-  .job .jl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34ch; }
-  .job .jn { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .meter { width: 88px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 12%, transparent); overflow: hidden; flex: none; }
-  .meter i { display: block; height: 100%; border-radius: 3px; background: var(--ok); }
-  .job.going .meter.open i { width: 35%; animation: slide 1.6s ease-in-out infinite alternate; }
-  @keyframes slide { from { margin-left: 0; } to { margin-left: 65%; } }
-  @media (prefers-reduced-motion: reduce) { .job.going .meter.open i { animation: none; margin-left: 32%; } }
-  .job.stuck .meter i { background: var(--i); width: 100%; opacity: .55; }
+  /* Jobs: fixed-width lozenges in a grid; the progress is a highlight behind the text (Ash, 2026-12-28) */
+  .jobs { display: grid; grid-template-columns: repeat(auto-fill, 236px); gap: 6px 8px; margin: 2px 0 8px 38px; }
+  .job { position: relative; box-sizing: border-box; width: 236px; height: 26px; padding: 0 10px; border-radius: 13px; font-size: 12px;
+    display: flex; align-items: center; gap: 6px; cursor: default;
+    border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+    background: linear-gradient(to right, color-mix(in srgb, var(--ok) 34%, transparent) var(--p, 0%), color-mix(in srgb, var(--fg) 5%, transparent) var(--p, 0%)); }
+  .job .jl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .jn { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; font-size: 11px; }
+  .job .jf { color: var(--dim); white-space: nowrap; flex: none; }
+  .job.open { background: linear-gradient(to right, transparent 0%, color-mix(in srgb, var(--ok) 30%, transparent) 50%, transparent 100%) 0 0 / 45% 100% no-repeat,
+    color-mix(in srgb, var(--fg) 5%, transparent); animation: slide 2.2s ease-in-out infinite alternate; }
+  @keyframes slide { from { background-position: -20% 0, 0 0; } to { background-position: 120% 0, 0 0; } }
+  @media (prefers-reduced-motion: reduce) { .job.open { animation: none; background-position: 50% 0, 0 0; } }
+  .job.stuck { background: color-mix(in srgb, var(--i) 24%, transparent); border-color: color-mix(in srgb, var(--i) 50%, transparent); }
   .job.stuck .jn { color: var(--i); }
-  .job.done { color: var(--dim); } .job.done .meter i { opacity: .5; }
-  .jmore { font-size: 12px; color: var(--dim); }
-  .job .jx { color: var(--dim); font-size: 12px; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .job .jf { color: var(--dim); white-space: nowrap; }
+  .job.done { color: var(--dim); background: color-mix(in srgb, var(--ok) 13%, transparent); }
+  .job .jp { display: none; position: absolute; left: 0; top: 30px; z-index: 5; width: 320px; box-sizing: border-box; padding: 9px 12px;
+    background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; font-size: 12px; line-height: 1.45;
+    white-space: normal; box-shadow: 0 6px 24px rgba(0,0,0,.28); }
+  .job:hover .jp { display: block; }
+  .job .jp b { display: block; font-size: 13px; margin-bottom: 2px; }
+  .job .jp .m { color: var(--dim); }
+  .job .jp ul { list-style: none; margin: 6px 0 0; padding: 0; }
+  .job .jp li { padding-left: 18px; text-indent: -18px; }
+  .job .jp li.todo { color: var(--dim); } .job .jp li.done::before { content: "✓  "; color: var(--ok); }
+  .job .jp li.doing::before { content: "…  "; color: var(--ok); } .job .jp li.todo::before { content: "·  "; }
   details[open] > summary .job.below { display: none; }
   details[open] > summary .jobs:not(:has(.job:not(.below))) { display: none; }
   button.qi .j { color: var(--ok); }
@@ -383,15 +394,18 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closePanel()
 function jobHtml(j) {
   const count = j.state === "done" ? "done" : j.state === "stuck" ? "stuck" : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "";
   const open = j.pct === null && j.state === "going";
-  const marks = { done: "✓", doing: "…", todo: "·" }, ms = j.milestones || [];
-  const next = ms.find(x => x.state !== "done");
-  const tip = j.label + (count ? ` (${count})` : "") + (j.note ? "\n" + j.note : "")
-    + (ms.length ? "\n" + ms.map(x => `${marks[x.state]} ${x.text}`).join("\n") : "");
-  return `<span class="job ${j.state}" title="${esc((j.from ? j.from + ": " : "") + tip)}">`
-    + (j.from ? `<span class="jf">${esc(j.from)}</span>` : "") + `<span class="jl">${md(j.label)}</span>`
-    + `<span class="meter${open ? " open" : ""}"><i${open || j.state === "stuck" ? "" : ` style="width:${j.pct || 0}%"`}></i></span>`
-    + (count ? `<span class="jn">${count}</span>` : "")
-    + (next && j.state === "going" ? `<span class="jx">${next.state === "doing" ? "on" : "next"}: ${md(next.text)}</span>` : "") + `</span>`;
+  const ms = j.milestones || [], next = ms.find(x => x.state !== "done");
+  // the lozenge's text: at most 10 words (Ash, 2026-12-28); the whole of it is in the popup
+  const plain = j.label.replace(/[*`]/g, ""), words = plain.split(/\s+/);
+  const short = words.length > 10 ? words.slice(0, 10).join(" ") + "…" : plain;
+  const pop = `<span class="jp"><b>${md(j.label)}</b>`
+    + `<span class="m">${[j.from, count, next && j.state === "going" ? (next.state === "doing" ? "on: " : "next: ") + next.text : ""].filter(Boolean).map(esc).join(" · ")}</span>`
+    + (j.note ? `<div>${md(j.note)}</div>` : "")
+    + (ms.length ? `<ul>${ms.map(x => `<li class="${x.state}">${md(x.text)}</li>`).join("")}</ul>` : "") + `</span>`;
+  const fill = open || j.state !== "going" ? "" : ` style="--p:${j.pct || 0}%"`;
+  return `<span class="job ${j.state}${open ? " open" : ""}"${fill}>`
+    + (j.from ? `<span class="jf">${esc(j.from)}</span>` : "") + `<span class="jl">${esc(short)}</span>`
+    + (count ? `<span class="jn">${count}</span>` : "") + pop + `</span>`;
 }
 
 function node(n, path) {
