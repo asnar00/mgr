@@ -3,7 +3,7 @@
 computer time without asking him; the laptop is both workshop and instrument).
 
   heavy ok                 exit 0 "yes", or exit 1 "no: <why>". Changes nothing.
-  heavy run [--why TEXT] -- CMD [ARGS...]
+  heavy run [--why TEXT] [--timing] -- CMD [ARGS...]   (--timing: normal priority, for checks that measure time)
                            wait until the laptop is free, then run CMD at background priority, one heavy
                            job at a time across all agents (the others queue). If the laptop stops being
                            free mid-run (a set, a demo, the room going live), CMD's process group is paused
@@ -149,7 +149,7 @@ def first_in_line(me):
     return bool(ws) and ws[0][0] == me
 
 
-def run(why, cmd):
+def run(why, cmd, timing=False):
     os.makedirs(QUEUE, exist_ok=True)
     me = f"{time.time():.3f}-{os.getpid()}.json"
     info = {"pid": os.getpid(), "start": started(os.getpid()), "cmd": " ".join(cmd)[:200], "why": why, "cwd": os.getcwd(),
@@ -174,7 +174,10 @@ def run(why, cmd):
             json.dump({"pid": 0}, f)  # leave the queue (a dead entry is skipped)
     log(f"start {info['cmd']} ({why})")
     # background priority: low CPU priority and the background QoS (efficiency cores, throttled I/O)
-    p = subprocess.Popen(["taskpolicy", "-b", "nice", "-n", "19"] + cmd, start_new_session=True)
+    # --timing: a check that measures time (frame rates, beats) gives false failures under taskpolicy -b
+    # (about 9 frames/s: ftr-ash, forum #969), so it runs at normal priority, nice 5; it still queues, waits and pauses.
+    pre = ["nice", "-n", "5"] if timing else ["taskpolicy", "-b", "nice", "-n", "19"]
+    p = subprocess.Popen(pre + cmd, start_new_session=True)
     paused = False
     try:
         while p.poll() is None:
@@ -225,15 +228,18 @@ def main():
         status(); return 0
     if a[0] == "run":
         a = a[1:]
-        why = ""
-        if a[:1] == ["--why"]:
-            why, a = a[1], a[2:]
+        why, timing = "", False
+        while a[:1] and a[0] in ("--why", "--timing"):
+            if a[0] == "--why":
+                why, a = a[1], a[2:]
+            else:
+                timing, a = True, a[1:]
         if a[:1] == ["--"]:
             a = a[1:]
         if not a:
-            print("usage: heavy run [--why TEXT] -- CMD [ARGS...]", file=sys.stderr); return 2
-        return run(why, a)
-    print("usage: heavy ok | run [--why TEXT] -- CMD... | status", file=sys.stderr)
+            print("usage: heavy run [--why TEXT] [--timing] -- CMD [ARGS...]", file=sys.stderr); return 2
+        return run(why, a, timing)
+    print("usage: heavy ok | run [--why TEXT] [--timing] -- CMD... | status", file=sys.stderr)
     return 2
 
 
