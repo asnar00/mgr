@@ -116,6 +116,9 @@
   .job.stuck .jn { color: var(--i); }
   .job.done { color: var(--dim); } .job.done .meter i { opacity: .5; }
   .jmore { font-size: 12px; color: var(--dim); }
+  .job .jf { color: var(--dim); white-space: nowrap; }
+  details[open] > summary .job.below { display: none; }
+  details[open] > summary .jobs:not(:has(.job:not(.below))) { display: none; }
   button.qi .j { color: var(--ok); }
   .huds { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px 38px; }
   :root { --hud: 24%; }  /* how far the huddle buttons' fill moves from the card colour toward the text colour */
@@ -380,7 +383,8 @@ function jobHtml(j) {
   const count = j.state === "done" ? "done" : j.state === "stuck" ? "stuck" : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "";
   const open = j.pct === null && j.state === "going";
   const tip = j.label + (count ? ` (${count})` : "") + (j.note ? "\n" + j.note : "");
-  return `<span class="job ${j.state}" title="${esc(tip)}"><span class="jl">${md(j.label)}</span>`
+  return `<span class="job ${j.state}" title="${esc((j.from ? j.from + ": " : "") + tip)}">`
+    + (j.from ? `<span class="jf">${esc(j.from)}</span>` : "") + `<span class="jl">${md(j.label)}</span>`
     + `<span class="meter${open ? " open" : ""}"><i${open || j.state === "stuck" ? "" : ` style="width:${j.pct || 0}%"`}></i></span>`
     + (count ? `<span class="jn">${count}</span>` : "") + `</span>`;
 }
@@ -401,9 +405,12 @@ function node(n, path) {
     + `title="${esc(h.people.map(p => p[0].toUpperCase() + p.slice(1)).join(", ") + " · " + ago(h.last) + (h.purpose ? "\n" + h.purpose : ""))}">`
     + `👥 ${esc(h.name)}</button>`).join("")}</div>` : "";
   const own = (st.jobs || []), going = own.filter(j => j.state !== "done").length;
-  const below = (n.j || 0) - going;
-  const jobsLine = (own.length || (below > 0 && expandable)) ? `<div class="jobs">` + own.map(jobHtml).join("")
-    + (below > 0 ? `<span class="jmore">+ ${plural(below, "job")} below</span>` : "") + `</div>` : "";
+  // collapsed, a node shows its children's jobs at its own level, each with its project's name (Ash, 2026-12-28);
+  // open, only its own: the children show theirs
+  const deep = c => ((c.status || {}).jobs || []).map(j => ({ ...j, from: c.name })).concat(...(c.children || []).map(deep));
+  const below = expandable ? [].concat(...kids.map(deep)) : [];
+  const jobsLine = (own.length || below.length) ? `<div class="jobs">` + own.map(jobHtml).join("")
+    + below.map(j => jobHtml(j).replace('class="job ', 'class="job below ')).join("") + `</div>` : "";
   let right = "";
   if (n.kind === "sub") right = `<span class="line">${md(n.line || "")}</span>`;
   else if (n.kind === "group") right = "";
