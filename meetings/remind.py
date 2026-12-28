@@ -129,6 +129,10 @@ def meet_tabs():
 def may_autojoin(m):
     """'' if this meeting may be joined by itself, else why not."""
     import re
+    for u in m.get("joins") or []:   # msg gives every link, in order: take the Meet one
+        if re.match(MEET, u or ""):
+            m["join"] = u
+            break
     if os.path.exists(AUTO_OFF):
         return "switched off"
     if not re.match(MEET, m.get("join") or ""):

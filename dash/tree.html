@@ -141,6 +141,30 @@
   .job.hop.done { color: var(--dim); } .job.hop.done .hg { color: var(--ok); }
   .job.hop.failed { border-color: color-mix(in srgb, var(--w) 70%, transparent); } .job.hop.failed .hg, .job.hop.failed .jn { color: var(--w); }
   @media (prefers-reduced-motion: reduce) { .job.hop.started .hg { animation: none; } }
+  /* a job's hops, in its popup (Ash, 2026-12-28): hover a job to see them, click one for its plan and report */
+  .job .jp { top: 24px; padding-top: 12px; cursor: default; }
+  .job.pin .jp { display: block; border-color: color-mix(in srgb, var(--fg) 35%, transparent); }
+  .job.pin { z-index: 6; }
+  .job.hashops { cursor: pointer; }
+  .job.pseudo { border-style: dotted; }
+  .job.held { border-color: color-mix(in srgb, var(--i) 60%, transparent); }
+  .job .hg.live { color: var(--ok); font-size: 9px; flex: none; animation: pulse 1.6s ease-in-out infinite; }
+  .job .hg.heldg { color: var(--i); font-size: 9px; flex: none; }
+  .job .jp ul.hl { margin: 8px 0 0; }
+  .job .jp li.hopli { padding: 0; text-indent: 0; border-top: 1px solid var(--line); }
+  .job .jp li.hopli::before { content: none; }
+  .hopli .hh { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; cursor: pointer; border-radius: 5px; }
+  .hopli .hh:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); }
+  .hopli .hg { width: 14px; text-align: center; flex: none; font-size: 10px; color: var(--dim); }
+  .hopli .ht { flex: 1; min-width: 0; } .hopli .hn { color: var(--dim); font-size: 11px; white-space: nowrap; }
+  .hopli.done .hg, .hopli.started .hg { color: var(--ok); } .hopli.done .ht { color: var(--dim); }
+  .hopli.planned .ht { color: var(--dim); }
+  .hopli.paused .hg, .hopli.blocked .hg, .hopli.over .hg, .hopli.paused .hn, .hopli.blocked .hn, .hopli.over .hn { color: var(--i); }
+  .hopli.failed .hg, .hopli.failed .hn { color: var(--w); }
+  .hopli .hd { display: none; margin: 0 0 6px 22px; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--fg) 5%, transparent); }
+  .hopli.openhop .hd { display: block; }
+  .hopli .hr { white-space: pre-wrap; margin: 4px 0; }
+  .job .jp .hint { margin-top: 6px; font-size: 11px; }
   .jrow { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px 38px; }
   .jrow > .job { flex: none; }
   .jrow .jh { display: flex; flex-wrap: wrap; gap: 6px 8px; flex: 1; min-width: 0; padding-left: 10px;
@@ -429,19 +453,47 @@ function hopHtml(h) {
     + (tail ? `<span class="jn">${esc(tail)}</span>` : "") + pop + `</span>`;
 }
 
-function jobHtml(j) {
-  const count = j.state === "done" ? "done" : j.state === "stuck" ? "stuck" : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "";
-  const open = j.pct === null && j.state === "going";
-  const ms = j.milestones || [], next = ms.find(x => x.state !== "done");
+function jobHtml(j, hs = []) {
+  const hdone = hs.filter(h => h.state === "done").length;
+  const own = j.state === "done" ? "done" : j.state === "stuck" ? "stuck" : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "";
+  const count = own || (hs.length ? `${hdone}/${hs.length}` : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "");
+  const open = j.pct === null && j.state === "going" && !hs.length;
+  const ms = hs.length ? [] : (j.milestones || []), next = ms.find(x => x.state !== "done");
   // the lozenge's text: at most 10 words (Ash, 2026-12-28); the whole of it is in the popup
   const plain = j.label.replace(/[*`]/g, ""), words = plain.split(/\s+/);
   const short = words.length > 10 ? words.slice(0, 10).join(" ") + "…" : plain;
+  const dur = m => m == null ? "" : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+  const glyph = { planned: "○", started: "●", paused: "❙❙", blocked: "❙❙", done: "✓", failed: "✕" };
+  const row = (k, v) => v ? `<div><span class="m">${k}</span> ${md(v)}</div>` : "";
+  const hopLi = h => {
+    const over = h.state === "started" && h.mins > 60;
+    const tail = h.state === "started" ? dur(h.mins) : h.state === "done" ? dur(h.mins) : h.state === "planned" ? "" : h.state;
+    return `<li class="hopli ${h.state}${over ? " over" : ""}"><div class="hh"><span class="hg">${glyph[h.state] || "·"}</span>`
+      + `<span class="ht">${md(h.goal || "")}</span><span class="hn">${esc(tail)}</span></div>`
+      + `<div class="hd">` + `<div class="m">${[h.moniker, h.sub ? "sub: " + h.sub : "", h.id].filter(Boolean).map(esc).join(" · ")}</div>`
+      + row("where", h.where) + row("check", h.check) + row(h.state === "blocked" ? "waiting on" : "why", h.why)
+      + (h.report ? `<div class="hr">${md(h.report)}</div>` : "") + row("undo", h.commit)
+      + (h.link ? `<div><a href="${esc(h.link)}" target="_blank">${esc(h.link)}</a></div>` : "") + `</div></li>`;
+  };
   const pop = `<span class="jp"><b>${md(j.label)}</b>`
     + `<span class="m">${[j.from, count, next && j.state === "going" ? (next.state === "doing" ? "on: " : "next: ") + next.text : ""].filter(Boolean).map(esc).join(" · ")}</span>`
     + (j.note ? `<div>${md(j.note)}</div>` : "")
+    + (hs.length ? `<ul class="hl">${hs.map(hopLi).join("")}</ul><div class="m hint">click a hop for its plan and report</div>` : "")
     + (ms.length ? `<ul>${ms.map(x => `<li class="${x.state}">${md(x.text)}</li>`).join("")}</ul>` : "") + `</span>`;
-  const fill = open || j.state !== "going" ? "" : ` style="--p:${j.pct || 0}%"`;
-  return `<span class="job ${j.state}${open ? " open" : ""}"${fill}>`
+  // the fill: with hops, one segment per hop, coloured by its state; without, the job's own measure
+  let style = "";
+  if (hs.length && j.state !== "stuck" && !j.total && j.pct === null || hs.length && j.pseudo) {
+    const col = { done: "color-mix(in srgb, var(--ok) 34%, transparent)", started: "color-mix(in srgb, var(--ok) 16%, transparent)",
+      paused: "color-mix(in srgb, var(--i) 30%, transparent)", blocked: "color-mix(in srgb, var(--i) 30%, transparent)",
+      failed: "color-mix(in srgb, var(--w) 34%, transparent)", planned: "color-mix(in srgb, var(--fg) 5%, transparent)" };
+    const gap = "color-mix(in srgb, var(--bg) 85%, transparent)", w = 100 / hs.length;
+    const stops = hs.map((h, k) => { const a = (k * w).toFixed(2), b = ((k + 1) * w).toFixed(2), c = col[h.state] || col.planned;
+      return `${c} ${a}%, ${c} calc(${b}% - ${k < hs.length - 1 ? 2 : 0}px), ${gap} calc(${b}% - ${k < hs.length - 1 ? 2 : 0}px), ${gap} ${b}%`; }).join(", ");
+    style = ` style="background: linear-gradient(to right, ${stops})"`;
+  } else if (!open && j.state === "going") style = ` style="--p:${j.pct || 0}%"`;
+  const live = hs.some(h => h.state === "started"), held = hs.some(h => ["paused", "blocked"].includes(h.state) || (h.state === "started" && h.mins > 60));
+  return `<span class="job ${j.state}${open ? " open" : ""}${hs.length ? " hashops" : ""}${j.pseudo ? " pseudo" : ""}${held ? " held" : ""}"${style}>`
+    + (live ? `<span class="hg live">●</span>` : held ? `<span class="hg heldg">❙❙</span>` : "")
     + (j.from ? `<span class="jf">${esc(j.from)}</span>` : "") + `<span class="jl">${esc(short)}</span>`
     + (count ? `<span class="jn">${count}</span>` : "") + pop + `</span>`;
 }
@@ -475,15 +527,16 @@ function node(n, path) {
     const cls = from ? " below" : "";
     const tag = h => hopHtml(h).replace('class="job ', `class="job${cls} `);
     const jtag = j => jobHtml(j).replace('class="job ', `class="job${cls} `);
-    const plain = jobs.filter(j => !mine(j).length), withHops = jobs.filter(j => mine(j).length);
+    // A job is composed of hops (Ash, 2026-12-28): the pill's fill is its hops, one segment each, and its popup
+    // lists them, each opening to its plan and report. Hops that name no listed job get a pill of their own.
     const orphanJobs = [...new Set(hs.filter(h => h.job && !named.has(h.job)).map(h => h.job))];
     const loose = hs.filter(h => !h.job);
-    const row = (headHtml, list) => `<div class="jrow${cls}">${headHtml}<span class="jh">${list.map(h => tag({ ...h, from: undefined })).join("")}</span></div>`;
-    const label = t => `<span class="job jlabel${cls}">${from ? `<span class="jf">${esc(from)}</span>` : ""}<span class="jl">${esc(t)}</span></span>`;
-    return (plain.length ? `<div class="jobs${cls}">${plain.map(jtag).join("")}</div>` : "")
-      + withHops.map(j => row(jtag(j), mine(j))).join("")
-      + orphanJobs.map(t => row(label(t), hs.filter(h => norm(h.job) === norm(t)))).join("")
-      + (loose.length ? row(label("other hops"), loose) : "");
+    const pseudo = (label, list) => ({ label, note: "", done: null, total: null, pct: null, milestones: [], from: from || undefined, pseudo: true,
+      state: list.every(h => h.state === "done") ? "done" : "going" });
+    const all = jobs.map(j => [j, mine(j)])
+      .concat(orphanJobs.map(t => [pseudo(t, hs.filter(h => same(h.job, t))), hs.filter(h => same(h.job, t))]))
+      .concat(loose.length ? [[pseudo("other hops", loose), loose]] : []);
+    return all.length ? `<div class="jobs${cls}">${all.map(([j, list]) => jobHtml(j, list).replace('class="job ', `class="job${cls} `)).join("")}</div>` : "";
   };
   const deepWork = c => work(c, c.name) + (c.children || []).map(deepWork).join("");
   const jobsLine = work(n, "") + (expandable ? kids.map(deepWork).join("") : "");
@@ -511,6 +564,20 @@ function node(n, path) {
   return `<div class="${cls}"><details data-id="${esc(id)}" ${open ? "open" : ""}><summary>${head}</summary>${inner}</details></div>`;
 }
 
+document.addEventListener("click", e => {
+  const job = e.target.closest(".job");
+  if (!job) { document.querySelectorAll(".job.pin").forEach(x => x.classList.remove("pin")); return; }
+  if (e.target.closest("a")) return;
+  e.preventDefault(); e.stopPropagation();   // a job sits in the row's summary: a click there mustn't fold the node
+  const hop = e.target.closest(".hopli .hh");
+  if (hop) { hop.parentElement.classList.toggle("openhop"); job.classList.add("pin"); return; }
+  if (e.target.closest(".jp")) return;
+  const was = job.classList.contains("pin");
+  document.querySelectorAll(".job.pin").forEach(x => x.classList.remove("pin"));
+  if (!was) job.classList.add("pin");
+}, true);
+let PINNED = () => !!document.querySelector(".job.pin");
+
 async function load() {
   try {
     const d = await (await fetch("/api/tree", { cache: "no-store" })).json();
@@ -537,7 +604,7 @@ document.querySelectorAll("button.f").forEach(b => b.onclick = () => {
   load();
 });
 load();
-setInterval(load, 30000);
+setInterval(() => { if (!PINNED()) load(); }, 30000);   // a popup Ash has pinned open isn't redrawn under him
 </script>
 <script src="http://127.0.0.1:8651/tweaks.js?project=mgr"></script>
 </body>
