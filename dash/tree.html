@@ -141,6 +141,13 @@
   .job.hop.done { color: var(--dim); } .job.hop.done .hg { color: var(--ok); }
   .job.hop.failed { border-color: color-mix(in srgb, var(--w) 70%, transparent); } .job.hop.failed .hg, .job.hop.failed .jn { color: var(--w); }
   @media (prefers-reduced-motion: reduce) { .job.hop.started .hg { animation: none; } }
+  .jrow { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px 38px; }
+  .jrow > .job { flex: none; }
+  .jrow .jh { display: flex; flex-wrap: wrap; gap: 6px 8px; flex: 1; min-width: 0; padding-left: 10px;
+    border-left: 2px solid color-mix(in srgb, var(--fg) 14%, transparent); }
+  .jrow .job.hop { width: 210px; }
+  .job.jlabel { background: none; border-style: dotted; color: var(--dim); }
+  details[open] > summary .jrow.below, details[open] > summary .jobs.below { display: none; }
   details[open] > summary .job.below { display: none; }
   details[open] > summary .jobs:not(:has(.job:not(.below))) { display: none; }
   button.qi .j { color: var(--ok); }
@@ -454,19 +461,33 @@ function node(n, path) {
   const chips = huds.length ? `<div class="huds">${huds.map(h => `<button class="hud ph" data-watch="${esc(h.watch)}" `
     + `title="${esc(h.people.map(p => p[0].toUpperCase() + p.slice(1)).join(", ") + " · " + ago(h.last) + (h.purpose ? "\n" + h.purpose : ""))}">`
     + `👥 ${esc(h.name)}</button>`).join("")}</div>` : "";
-  const own = (st.jobs || []), going = own.filter(j => j.state !== "done").length;
-  // collapsed, a node shows its children's jobs at its own level, each with its project's name (Ash, 2026-12-28);
-  // open, only its own: the children show theirs
-  const deep = c => ((c.status || {}).jobs || []).map(j => ({ ...j, from: c.name })).concat(...(c.children || []).map(deep));
-  const below = expandable ? [].concat(...kids.map(deep)) : [];
-  const jobsLine = (own.length || below.length) ? `<div class="jobs">` + own.map(jobHtml).join("")
-    + below.map(j => jobHtml(j).replace('class="job ', 'class="job below ')).join("") + `</div>` : "";
-  // hops: the atoms of progress (Ash, 2026-12-28), from the one feed; shown like jobs, a collapsed node showing its children's
-  const hdeep = c => (c.hops || []).map(h => ({ ...h, from: c.name })).concat(...(c.children || []).map(hdeep));
-  const hbelow = expandable ? [].concat(...kids.map(hdeep)) : [];
-  const hown = n.hops || [];
-  const hopsLine = (hown.length || hbelow.length) ? `<div class="jobs hops">` + hown.map(hopHtml).join("")
-    + hbelow.map(h => hopHtml(h).replace('class="job ', 'class="job below ')).join("") + `</div>` : "";
+  // Jobs and hops (Ash, 2026-12-28): a job with no hops sits in the grid; a job with hops gets a row of its own, its
+  // hops beside it; hops that name a job the status file doesn't list are headed by that name; the rest come last.
+  // Collapsed, a node shows its children's the same way, each with its project's name; open, only its own.
+  const work = (c, from) => {
+    const jobs = ((c.status || {}).jobs || []).map(j => from ? { ...j, from } : j);
+    const hs = (c.hops || []).map(h => from ? { ...h, from } : h);
+    const norm = x => (x || "").trim().toLowerCase();
+    // a hop's job matches a job's label exactly, or one begins with the other ("Intro into house" and its longer form)
+    const same = (a, b) => { a = norm(a); b = norm(b); return !!a && !!b && (a === b || a.startsWith(b) || b.startsWith(a)); };
+    const mine = j => hs.filter(h => same(h.job, j.label));
+    const named = { has: t => jobs.some(j => same(t, j.label)) };
+    const cls = from ? " below" : "";
+    const tag = h => hopHtml(h).replace('class="job ', `class="job${cls} `);
+    const jtag = j => jobHtml(j).replace('class="job ', `class="job${cls} `);
+    const plain = jobs.filter(j => !mine(j).length), withHops = jobs.filter(j => mine(j).length);
+    const orphanJobs = [...new Set(hs.filter(h => h.job && !named.has(h.job)).map(h => h.job))];
+    const loose = hs.filter(h => !h.job);
+    const row = (headHtml, list) => `<div class="jrow${cls}">${headHtml}<span class="jh">${list.map(h => tag({ ...h, from: undefined })).join("")}</span></div>`;
+    const label = t => `<span class="job jlabel${cls}">${from ? `<span class="jf">${esc(from)}</span>` : ""}<span class="jl">${esc(t)}</span></span>`;
+    return (plain.length ? `<div class="jobs${cls}">${plain.map(jtag).join("")}</div>` : "")
+      + withHops.map(j => row(jtag(j), mine(j))).join("")
+      + orphanJobs.map(t => row(label(t), hs.filter(h => norm(h.job) === norm(t)))).join("")
+      + (loose.length ? row(label("other hops"), loose) : "");
+  };
+  const deepWork = c => work(c, c.name) + (c.children || []).map(deepWork).join("");
+  const jobsLine = work(n, "") + (expandable ? kids.map(deepWork).join("") : "");
+  const hopsLine = "";
   let right = "";
   if (n.kind === "sub") right = `<span class="line">${md(n.line || "")}</span>`;
   else if (n.kind === "group") right = "";
