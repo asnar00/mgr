@@ -203,7 +203,8 @@ def hops(name, now=None, text=None):
             by[i] = {"id": i, "goal": "", "state": "planned"}
             order.append(i)
         h, ev, at = by[i], r.get("event", ""), r.get("at")
-        for k in ("goal", "moniker", "sub", "job", "where", "check", "report", "link", "commit", "on", "replaces", "after", "with"):
+        for k in ("goal", "moniker", "sub", "job", "where", "check", "report", "link", "commit", "on", "replaces", "after", "with",
+                  "demo", "see"):
             if r.get(k):
                 h[k] = r[k]
         if ev == "planned":
@@ -214,6 +215,9 @@ def hops(name, now=None, text=None):
             h["state"], h["why"] = ev, r.get("why") or r.get("report") or r.get("on") or ""
         elif ev in ("done", "failed"):
             h["state"], h["ended"] = ev, at
+            h.pop("verdict", None)   # done again after a "not right": to be looked at again
+        elif ev == "verdict":   # Ash looked at the finished hop's demo (2026-12-28): ok, or no with a note
+            h["verdict"], h["note"], h["verdict_at"] = r.get("verdict") or "", r.get("note") or "", at
         if r.get("replaces") in by and ev == "planned":   # a replanned hop takes the old one's place
             by[r["replaces"]]["state"] = "replaced"
 

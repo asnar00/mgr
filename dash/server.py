@@ -490,13 +490,69 @@ class Handler(BaseHTTPRequestHandler):
         # /api/reply {project, item, text}: Ash answered a brief card; type it into that agent's
         # terminal through misod. Only from this page: same-origin JSON (a cross-site page can't
         # send that without a preflight this server never grants).
-        if self.path not in ("/api/reply", "/api/open", "/api/done", "/api/delegate", "/api/suggest"):
+        if self.path not in ("/api/reply", "/api/open", "/api/done", "/api/delegate", "/api/suggest", "/api/hop-verdict", "/api/show"):
             self.send_error(404)
             return
         origin = self.headers.get("Origin", "")
         if origin not in (f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}") or \
                 not self.headers.get("Content-Type", "").startswith("application/json"):
             self.send_error(403)
+            return
+        if self.path == "/api/show":  # {url}: open a hop's demo in a new tab of mgr's project in miso
+            try:
+                d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4000)))
+                url = str(d["url"])
+                assert re.match(r"https?://[^\s]+$", url)
+                import urllib.parse, urllib.request
+                q = urllib.parse.urlencode({"project": "mgr", "url": url})
+                urllib.request.urlopen(f"http://127.0.0.1:{os.environ.get('MISO_PORT', '8720')}/open?{q}", timeout=4).read()
+                out = {"ok": True}
+            except Exception as e:
+                out = {"ok": False, "error": str(e)[:200]}
+            body = json.dumps(out).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            return
+        if self.path == "/api/hop-verdict":  # {project, id, verdict: ok|no, note}: Ash's verdict on a finished hop's demo
+            # (Ash, 2026-12-28: "when something is finished and waits on me to verify, there should be some kind of
+            # structured interaction where I see a demo of the finished hop"). One line in the hops feed, and the
+            # verdict typed into that project's agent's terminal; no agent in between.
+            try:
+                d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 6000)))
+                project, hid, verdict = str(d["project"]), str(d["id"]), str(d["verdict"])
+                note = " ".join(str(d.get("note") or "").split())[:600]
+                assert re.fullmatch(r"[A-Za-z0-9._:-]{1,40}", project) and re.fullmatch(r"[A-Za-z0-9._:-]{1,60}", hid)
+                assert verdict in ("ok", "no")
+                line = json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "project": project,
+                                   "moniker": "ash", "id": hid, "event": "verdict", "verdict": verdict, "note": note},
+                                  ensure_ascii=False)
+                import tree
+                f = tree.HOPS / f"{project}.jsonl"
+                if f.is_file():
+                    with open(f, "a") as fh:
+                        fh.write(line + "\n")
+                    where = "laptop"
+                else:   # the project's feed is on the mini
+                    subprocess.run([str(Path.home() / ".local/bin/mini"), f"cat >> ~/.miso/hops/{project}.jsonl"],
+                                   input=line + "\n", text=True, timeout=20, check=True)
+                    where = "mini"
+                    getattr(tree, "_mini_cache", {}).clear() if isinstance(getattr(tree, "_mini_cache", None), dict) else None
+                goal = str(d.get("goal") or "")[:160]
+                text = (f"[hop verified by Ash: {hid}] {goal}" + (f" — {note}" if note else "")) if verdict == "ok" else \
+                       (f"[hop NOT right, says Ash: {hid}] {goal} — {note or 'no note: ask him what he saw'}. "
+                        f"Fix it as a new hop (hop replan or a follow-on), and give that one a demo too.")
+                sys.path.insert(0, str(MGR / "steward")); sys.path.insert(0, str(MGR / "miso")); sys.path.insert(0, str(MGR / "brief"))
+                try:
+                    import steward
+                    sent = steward.deliver(f"{project}-ash", text)
+                except Exception as e:
+                    sent = f"not delivered: {e}"
+                out = {"ok": True, "feed": where, "sent": str(sent)[:120]}
+            except Exception as e:
+                out = {"ok": False, "error": str(e)[:200]}
+            body = json.dumps(out).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             return
         if self.path == "/api/done":  # {day, items, mark?}: mark cards done ("mark") or clear them from view
             try:
