@@ -465,6 +465,12 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"delegations": recs[::-1], "decisions": decisions[::-1][:200], "principles": principles},
                               ensure_ascii=False).encode()
             ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] == "/api/arch":   # the standard, the policy tree and each project's map, as one tree
+            import arch
+            body = json.dumps(arch.gather(), ensure_ascii=False).encode()
+            ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] in ("/architecture", "/architecture/"):
+            body, ctype = (HERE / "arch.html").read_bytes(), "text/html; charset=utf-8"
         elif self.path.split("?")[0] in ("/project-tree", "/project-tree/"):
             body, ctype = (HERE / "tree.html").read_bytes(), "text/html; charset=utf-8"
         elif self.path in ("/", "/index.html"):

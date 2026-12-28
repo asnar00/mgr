@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Architecture</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark;
+    --bg: #fafaf8; --fg: #1d1d1f; --dim: #86868b; --line: #e3e3e0; --card: #fff;
+    --q: #0a66d8; --qbg: #e8f1fd; --i: #c2410c; --ibg: #fdf0e8; --ok: #2f9e44; }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg: #161617; --fg: #f2f2f2; --dim: #8e8e93; --line: #2c2c2e; --card: #1e1e20;
+    --q: #5aa2ff; --qbg: #16263b; --i: #ff9a5c; --ibg: #3a2416; --ok: #51cf66; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line);
+    padding: 14px 22px 10px; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .meta { color: var(--dim); font-size: 12px; }
+  .filters { display: flex; gap: 6px; }
+  button.f { border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 999px;
+    padding: 3px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  button.f.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  input.find { border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 999px;
+    padding: 3px 12px; font: inherit; font-size: 13px; width: 200px; }
+  a.dl { margin-left: auto; color: var(--dim); font-size: 12px; text-decoration: none; }
+  main { padding: 14px 22px 60px; max-width: 1500px; }
+  .n { border-left: 1px solid var(--line); margin-left: 9px; padding-left: 14px; }
+  main > .n { border-left: none; margin-left: 0; padding-left: 0; }
+  .row { display: flex; align-items: baseline; gap: 9px; padding: 3px 6px; border-radius: 6px; cursor: default; min-width: 0; }
+  .row.has { cursor: pointer; }
+  .row:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+  .tw { width: 12px; color: var(--dim); font-size: 10px; flex: none; transition: transform .12s; display: inline-block; }
+  .open > .row .tw { transform: rotate(90deg); }
+  .t { font-weight: 600; white-space: nowrap; flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+  .group > .row .t { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: var(--dim); }
+  .project > .row .t { font-size: 15px; }
+  .section > .row .t { font-weight: 500; }
+  .item > .row .t, .policy > .row .t, .differs > .row .t { font-weight: 500; }
+  .l { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .b { font-size: 11px; border-radius: 999px; padding: 0 8px; white-space: nowrap; flex: none; font-weight: 600; }
+  .b.c { color: var(--dim); background: color-mix(in srgb, var(--fg) 8%, transparent); font-weight: 500; }
+  .b.d { color: var(--i); background: var(--ibg); }
+  .b.ash { color: var(--q); background: var(--qbg); }
+  .b.pol { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .b.cand { color: var(--dim); border: 1px dashed color-mix(in srgb, var(--dim) 60%, transparent); font-weight: 500; }
+  .differs > .row .t { color: var(--i); }
+  .kids { display: none; } .open > .kids { display: block; }
+  .det { display: none; margin: 2px 0 8px 27px; padding: 8px 12px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; font-size: 13px; max-width: 900px; }
+  .open > .det { display: block; }
+  .det div { margin: 2px 0; } .det .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin-right: 8px; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: color-mix(in srgb, var(--fg) 8%, transparent);
+    padding: 0 4px; border-radius: 4px; }
+  .hide { display: none !important; }
+  mark { background: color-mix(in srgb, var(--q) 30%, transparent); color: inherit; border-radius: 3px; }
+</style></head><body>
+<header>
+  <h1>Architecture</h1><span class="meta" id="when"></span>
+  <span class="filters">
+    <button class="f on" data-f="all">all</button>
+    <button class="f" data-f="rules" title="the rules: the standard's candidates and the policy tree">rules</button>
+    <button class="f" data-f="differs" title="where today's code differs from each project's map">differs</button>
+    <button class="f" data-f="ash" title="what's in Ash's own words, or waiting for him">Ash</button>
+  </span>
+  <input class="find" id="find" placeholder="find…" autocomplete="off">
+  <span class="meta" id="totals"></span>
+  <a class="dl" href="/project-tree">project tree</a>
+</header>
+<main id="main"><p class="meta">loading…</p></main>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\*([^*]+)\*/g, "<i>$1</i>");
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+let DATA = null, FILTER = "all", FIND = "";
+const OPEN = new Set(JSON.parse(localStorage.getItem("arch.open") || '["/The standard","/Projects"]'));
+
+function count(n, f) { return (f(n) ? 1 : 0) + (n.children || []).reduce((a, c) => a + count(c, f), 0); }
+const isLeaf = n => !(n.children || []).length;
+const isAsh = n => /^ash/i.test(n.tag || "") || (n.detail || []).some(d => /^ash/i.test(d[0])) || /for Ash/i.test(n.title);
+
+function badge(n) {
+  const t = n.tag || "";
+  if (!t) return "";
+  if (/^candidate/i.test(t)) return `<span class="b cand">candidate</span>`;
+  if (/^ash/i.test(t)) return `<span class="b ash">${esc(t)}</span>`;
+  if (/^policy /i.test(t)) return `<span class="b pol">${esc(t.replace(/^policy /i, ""))}</span>`;
+  if (/^p\d+$/.test(t)) return `<span class="b ${n.kind === "policy" ? "pol" : "c"}">${esc(t)}</span>`;
+  return `<span class="b c">${esc(t)}</span>`;
+}
+
+function keep(n) {   // does this node, or anything under it, pass the filter and the search?
+  const self = (() => {
+    if (FIND && !(n.title + " " + (n.line || "") + " " + (n.detail || []).map(d => d[1]).join(" ")).toLowerCase().includes(FIND)) return false;
+    if (FILTER === "differs") return n.kind === "differs";
+    if (FILTER === "ash") return isAsh(n) && isLeaf(n);
+    return isLeaf(n) || !!FIND;
+  })();
+  return self || (n.children || []).some(keep);
+}
+
+function node(n, path, root) {
+  const id = path + "/" + n.title, kids = (n.children || []).filter(keep);
+  if (!keep(n)) return "";
+  const det = (n.detail || []).filter(d => d[1]);
+  const has = kids.length || det.length;
+  const forced = (FILTER !== "all" || FIND) && kids.length;   // a filter or a search opens the way to what it found
+  const open = OPEN.has(id) || forced;
+  let counts = "";
+  if (n.kind === "project") counts = `<span class="b c">${plural(n.modules, "module")}</span>` + (n.differs ? `<span class="b d">${n.differs} differ</span>` : "");
+  else if (kids.length && n.kind !== "item") {
+    const d = count(n, x => x.kind === "differs"), leaves = count(n, x => isLeaf(x));
+    counts = `<span class="b c">${leaves}</span>` + (d && n.kind !== "section" ? `<span class="b d">${d} differ</span>` : "");
+  }
+  return `<div class="n ${n.kind || ""}${open ? " open" : ""}" data-id="${esc(id)}">`
+    + `<div class="row${has ? " has" : ""}"><span class="tw">${has ? "▶" : ""}</span><span class="t">${md(n.title)}</span>`
+    + badge(n) + counts + `<span class="l">${md(n.line || "")}</span></div>`
+    + (det.length ? `<div class="det">${det.map(d => `<div>${d[0] ? `<span class="k">${esc(d[0])}</span>` : ""}${md(d[1])}</div>`).join("")}</div>` : "")
+    + (kids.length ? `<div class="kids">${kids.map(k => node(k, id)).join("")}</div>` : "") + `</div>`;
+}
+
+function draw() {
+  let roots = DATA.roots;
+  if (FILTER === "rules") roots = roots.filter(r => r.title !== "Projects");
+  if (FILTER === "differs") roots = roots.filter(r => r.title === "Projects");
+  document.getElementById("main").innerHTML = roots.map(r => node(r, "")).join("") || `<p class="meta">Nothing matches.</p>`;
+  const all = { roots: DATA.roots, children: DATA.roots };
+  const proj = DATA.roots.find(r => r.title === "Projects") || { children: [] };
+  document.getElementById("totals").textContent =
+    `${plural(proj.children.length, "project map")} · ${count(proj, x => x.kind === "differs")} differ · `
+    + `${count(DATA.roots[0], x => /^candidate/i.test(x.tag || ""))} candidate rules · ${count(DATA.roots.find(r => r.title === "Policies") || {}, x => x.kind === "policy")} policies`;
+}
+
+document.getElementById("main").addEventListener("click", e => {
+  const row = e.target.closest(".row.has"); if (!row || getSelection().toString()) return;
+  const n = row.parentElement, id = n.dataset.id;
+  n.classList.toggle("open") ? OPEN.add(id) : OPEN.delete(id);
+  localStorage.setItem("arch.open", JSON.stringify([...OPEN]));
+});
+document.querySelectorAll("button.f").forEach(b => b.onclick = () => {
+  FILTER = b.dataset.f; document.querySelectorAll("button.f").forEach(x => x.classList.toggle("on", x === b)); draw();
+});
+document.getElementById("find").oninput = e => { FIND = e.target.value.trim().toLowerCase(); draw(); };
+
+async function load() {
+  try {
+    DATA = await (await fetch("/api/arch", { cache: "no-store" })).json();
+    document.getElementById("when").textContent = "updated " + new Date().toLocaleTimeString();
+    draw();
+  } catch (e) { document.getElementById("when").textContent = "can't load: " + e; }
+}
+load(); setInterval(() => { if (!document.hidden && !FIND) load(); }, 60000);
+</script></body></html>
