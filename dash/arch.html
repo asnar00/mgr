@@ -110,9 +110,12 @@ function node(n, path, root) {
   const open = OPEN.has(id) || forced;
   let counts = "";
   if (n.kind === "project") counts = `<span class="b c">${plural(n.modules, "module")}</span>` + (n.differs ? `<span class="b d">${n.differs} differ</span>` : "");
-  else if (kids.length && n.kind !== "item") {
+  else if (kids.length) {
     const d = count(n, x => x.kind === "differs"), leaves = count(n, x => isLeaf(x));
-    counts = `<span class="b c">${leaves}</span>` + (d && n.kind !== "section" ? `<span class="b d">${d} differ</span>` : "");
+    const tw = (n.children || []).reduce((a, c) => a + count(c, x => !!x.twice), 0);
+    counts = `<span class="b c">${n.kind === "item" || n.kind === "data" ? kids.length : leaves}</span>`
+      + (d && n.kind !== "section" ? `<span class="b d">${d} differ</span>` : "")
+      + (tw ? `<span class="b d">${tw} held twice</span>` : "");
   }
   return `<div class="n ${n.kind || ""}${open ? " open" : ""}" data-id="${esc(id)}">`
     + `<div class="row${has ? " has" : ""}"><span class="tw">${has ? "▶" : ""}</span><span class="t">${md(n.title)}</span>`

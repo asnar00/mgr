@@ -42,6 +42,32 @@ def md_sections(text, level):
     return out
 
 
+def list_node(text):
+    """One list item -> a node. `*candidate:*` and the like lead as a tag; `**Title**` is the title; a trailing
+    `[owner: X; written by: Y; read by: Z; saved: W; twice: why]` gives a data structure its facts."""
+    tag, facts = "", []
+    tm = re.match(r"\*(candidate|Ash[^*]*|policy [^*]*)[:.]?\*:?\s*(.*)", text)
+    if tm:
+        tag, text = clean(tm.group(1)).rstrip(":"), tm.group(2)
+    fm = re.search(r"\s*\[((?:owner|owned by|written by|writes|read by|reads|saved|twice|type|where)\s*:.*)\]\s*$", text)
+    if fm:
+        text = text[:fm.start()]
+        facts = [[clean(k).lower(), clean(v)] for k, _, v in (x.partition(":") for x in fm.group(1).split(";")) if clean(v)]
+    t, rest = split_title(text)
+    if not t:   # no bold: the first sentence is the line
+        fs = re.split(r"(?<=[.:;])\s", text, 1)
+        t, rest = fs[0].rstrip(".:"), (fs[1] if len(fs) > 1 else "")
+    rest = re.sub(r"^[—–:-]\s*", "", rest)
+    node = {"title": t, "line": rest, "kind": "item", "tag": tag, "detail": ([["", clean(text)]] if rest and not facts else [])}
+    if facts:
+        f = dict(facts)
+        node["kind"], node["tag"] = "data", f.get("owner") or f.get("owned by") or ""
+        node["detail"] = ([["", rest]] if rest else []) + facts
+        if f.get("twice"):
+            node["twice"] = f["twice"]
+    return node
+
+
 def items(body):
     """Table rows and list items of a section, in order, as nodes."""
     out, lines, i, head = [], body.splitlines(), 0, None
@@ -72,24 +98,33 @@ def items(body):
             i += 1
             continue
         head = None if not ln.strip() else head
-        m = re.match(r"\s{0,3}(?:[-*]|\d+[.)])\s+(.*)", ln)
-        if m:
-            buf = [m.group(1)]
-            i += 1
-            while i < len(lines) and lines[i].strip() and not re.match(r"\s{0,3}(?:[-*]|\d+[.)])\s+", lines[i]) \
-                    and not lines[i].lstrip().startswith(("|", "#")):
-                buf.append(lines[i].strip())
+        m = re.match(r"(\s*)(?:[-*]|\d+[.)])\s+(.*)", ln)
+        if m and len(m.group(1)) <= 3:
+            # a list, nested by indentation: each item a node, its indented items its children
+            block = []
+            while i < len(lines) and not lines[i].lstrip().startswith(("|", "#")):
+                mm = re.match(r"(\s*)(?:[-*]|\d+[.)])\s+(.*)", lines[i])
+                if mm:
+                    block.append([len(mm.group(1).expandtabs(4)), mm.group(2)])
+                elif lines[i].strip() and block:
+                    block[-1][1] += " " + lines[i].strip()   # a wrapped line
+                elif not lines[i].strip():
+                    nxt = next((x for x in lines[i + 1:] if x.strip()), "")
+                    if not re.match(r"\s*(?:[-*]|\d+[.)])\s+", nxt):
+                        break
+                else:
+                    break
                 i += 1
-            text = clean(" ".join(buf))
-            tag = ""
-            tm = re.match(r"\*(candidate|Ash[^*]*|policy [^*]*)[:.]?\*:?\s*(.*)", text)
-            if tm:
-                tag, text = clean(tm.group(1)).rstrip(":"), tm.group(2)
-            t, rest = split_title(text)
-            if not t:   # no bold: the first sentence is the line
-                fs = re.split(r"(?<=[.:;])\s", text, 1)
-                t, rest = fs[0].rstrip(".:"), (fs[1] if len(fs) > 1 else "")
-            out.append({"title": t, "line": rest, "kind": "item", "tag": tag, "detail": [["", text]] if rest else []})
+            stack = []   # [(indent, node)]
+            for ind, text in block:
+                node = list_node(clean(text))
+                while stack and stack[-1][0] >= ind:
+                    stack.pop()
+                if stack:
+                    stack[-1][1].setdefault("children", []).append(node)
+                else:
+                    out.append(node)
+                stack.append((ind, node))
             continue
         i += 1
     return out
