@@ -131,8 +131,13 @@ def waiters():
     return out
 
 
+OLD_RULE_BEFORE = 1798455345   # waiters queued before this run the old check (busy whenever Frankie is connected)
+
+
 def first_in_line(me):
-    ws = waiters()
+    # A waiter from before the 2026-12-28 change can't start while Frankie is connected, so it doesn't hold the line
+    # for the others; it still runs, one at a time, when its own check lets it.
+    ws = [w for w in waiters() if float(w[0].split("-")[0]) >= OLD_RULE_BEFORE or w[0] == me]
     return bool(ws) and ws[0][0] == me
 
 
