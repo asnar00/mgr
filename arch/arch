@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""arch: the architecture consult (Ash, 2026-12-28: "an 'architecture expert' ... that can be consulted by individual
+agents when planning work. The key is to keep it light and fast"; "start with you now"). mgr-ash answers, on trial.
+
+An agent about to build something that crosses a module, a page or a project boundary asks in the forum:
+    @mgr-ash consult: <the capability> | plan: <where I'd put it> | instead of: <the alternative> | map: <its map file>
+and gets one of three answers, logged here with its reason. The log is how the standard grows.
+
+  arch answer AGENT go|move|ash "answer, one or two lines" --q "the question, short" [--ctx forum#N] [--rule "a rule this suggests"]
+        log it and post it to the agent in the forum (go: as planned; move: put it elsewhere; ash: Ash's choice)
+  arch log [N]      the last N answers (default 20)
+  arch stats        how many, by verdict and by agent, and the candidate rules
+The log is arch/consults.jsonl (private, gitignored). The standard being drafted is ~/projects/architecture.md.
+"""
+import json, subprocess, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOG = HERE / "consults.jsonl"
+WORD = {"go": "go, as planned", "move": "put it elsewhere", "ash": "Ash's choice"}
+
+
+def rows():
+    return [json.loads(x) for x in LOG.read_text().splitlines() if x.strip()] if LOG.exists() else []
+
+
+def opt(a, name):
+    if name in a:
+        i = a.index(name); v = a[i + 1]; del a[i:i + 2]; return v
+    return ""
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["answer"] and len(a) >= 4 and a[2] in WORD:
+        q, ctx, rule = opt(a, "--q"), opt(a, "--ctx"), opt(a, "--rule")
+        agent, verdict, text = a[1], a[2], a[3]
+        rec = {"at": time.strftime("%Y-%m-%d %H:%M"), "agent": agent, "verdict": verdict, "q": q, "answer": text, "ctx": ctx, "rule": rule}
+        with open(LOG, "a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        who = agent if agent.endswith("-ash") or "-" in agent else agent + "-ash"
+        msg = f"@{who} arch ({WORD[verdict]}): {text}" + (f"\nRule this suggests: {rule}" if rule else "")
+        r = subprocess.run([str(HERE.parent / "huddle" / "hud"), "send", "forum"], input=msg, text=True, capture_output=True)
+        print(r.stdout.strip() or r.stderr.strip()); return 0
+    if a[:1] == ["log"]:
+        for r in rows()[-int(a[1]) if len(a) > 1 else -20:]:
+            print(f"{r['at']} {r['agent']:10s} {r['verdict']:4s} {r['q']}\n    -> {r['answer']}" + (f"\n    rule: {r['rule']}" if r.get("rule") else ""))
+        return 0
+    if a[:1] == ["stats"]:
+        rs = rows(); by = {}
+        for r in rs:
+            by[r["verdict"]] = by.get(r["verdict"], 0) + 1; by[r["agent"]] = by.get(r["agent"], 0) + 1
+        print(len(rs), "consults", by)
+        for r in rs:
+            if r.get("rule"): print(" rule:", r["rule"], f"({r['agent']}, {r['at']})")
+        return 0
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -42,3 +42,4 @@ steward/watchdog.log
 standby/pull.log
 usage/tally.log
 publish/*.before-*
+arch/consults.jsonl
