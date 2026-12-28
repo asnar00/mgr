@@ -3,7 +3,7 @@ subprojects with subprojects) and their progress / issues / questions"), served 
 /project-tree, its data at /api/tree.
 
 Each agent keeps `.mgr/status.md` in its project folder (format: front matter `parent:` and `updated:`, then
-`## Now`, `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; a question or issue
+`## Now`, `## Jobs` (see job() below), `## Subprojects`, `## Issues`, `## Questions for Ash`, each a list of `- ` lines; a question or issue
 starting `[waiting: NAME]` is one another person waits on, listed first and flagged; one question or issue
 per line (Ash, 2026-12-20: several in one line should "appear as separate items"); asked for in the
 forum, #669). Projects come from miso's state (folder and machine); laptop files are read directly, the
@@ -20,14 +20,15 @@ import threading
 import time
 from pathlib import Path
 
-SECTIONS = {"now": "now", "subprojects": "subprojects", "issues": "issues", "questions for ash": "questions"}
+SECTIONS = {"now": "now", "subprojects": "subprojects", "issues": "issues", "questions for ash": "questions",
+            "jobs": "jobs", "in progress": "jobs"}
 _mini = {"t": 0, "files": {}, "err": ""}
 _lock = threading.Lock()
 
 
 def parse(text):
     """status.md -> {parent, updated, now, subprojects, issues, questions}"""
-    out = {"parent": "", "updated": "", "now": [], "subprojects": [], "issues": [], "questions": []}
+    out = {"parent": "", "updated": "", "now": [], "subprojects": [], "issues": [], "questions": [], "jobs": []}
     m = re.match(r"\s*---\n(.*?)\n---\n", text, re.S)
     if m:
         for line in m.group(1).splitlines():
@@ -56,9 +57,39 @@ def parse(text):
             items.append({"text": x[w.end():], "waiting": w.group(1).strip() or "someone"} if w else {"text": x})
         items.sort(key=lambda d: "waiting" not in d)
         out[k] = items
+    out["jobs"] = [job(x) for x in out["jobs"]]
     if out["parent"].lower() in ("none", "-", ""):
         out["parent"] = ""
     return out
+
+
+def job(line):
+    """A line of `## Jobs` -> {label, note, done, total, pct, state}. Forms (Ash, 2026-12-28: "jobs in progress by
+    label, with some kind of progress meter"): `[3/7] label: note` (steps), `[40%] label`, `[~] label` (going, no
+    measure), `[done] label`, `[stuck] label: why`. No bracket means going, no measure."""
+    j = {"label": line, "note": "", "done": None, "total": None, "pct": None, "state": "going"}
+    m = re.match(r"\[\s*([^\]]*?)\s*\]\s*(.*)", line)
+    if m:
+        tag, rest = m.group(1).lower(), m.group(2)
+        j["label"] = rest
+        f = re.fullmatch(r"(\d+)\s*(?:/|of)\s*(\d+)", tag)
+        pc = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", tag)
+        if f and int(f.group(2)) > 0:
+            j["done"], j["total"] = int(f.group(1)), int(f.group(2))
+            j["pct"] = round(100 * min(j["done"], j["total"]) / j["total"])
+        elif pc:
+            j["pct"] = round(min(100.0, float(pc.group(1))))
+        elif tag in ("done", "x", "✓"):
+            j["pct"], j["state"] = 100, "done"
+        elif tag in ("stuck", "blocked", "waiting", "held"):
+            j["state"] = "stuck"
+        if j["pct"] == 100:
+            j["state"] = "done"
+    lab, sep, note = j["label"].partition(": ")
+    if sep and len(lab) <= 60:
+        j["label"], j["note"] = lab.strip(), note.strip()
+    j["label"] = j["label"].strip().strip("*`")
+    return j
 
 
 def mini_files(ssh, paths):
@@ -189,6 +220,7 @@ def gather(state, ssh):
             cq, ci, cw = roll(c)
             q, i, w = q + cq, i + ci, w + cw
         n["q"], n["i"], n["w"] = q, i, w
+        n["j"] = sum(1 for x in st.get("jobs", []) if x["state"] != "done") + sum(c.get("j", 0) for c in n["children"])
         return q, i, w
 
     order = {nm: k for k, nm in enumerate(p.get("name") for p in projects)}
