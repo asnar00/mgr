@@ -73,6 +73,7 @@ def online():
     return any(http_ok(u, 8)[0] for u in ONLINE)
 
 
+GUARD = {}         # memguard's newest action on the mini, as last read
 MEMORY = {}        # the mini's memory as last read: free_pct, swap_used_mb, swap_total_mb
 MEM_FREE_MIN, SWAP_MAX = 15, 0.85   # tight: under 15% free, or swap over 85% of what's allotted
 DISK_MIN_GB = 5   # the mini's disk filled on 2026-12-24 (ftr's test profiles); say so before it's full
@@ -83,12 +84,19 @@ def ssh_ok():
     The same call reads free memory and swap into MEMORY (see memory_note)."""
     try:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(),
-                            "df -k /System/Volumes/Data | tail -1; memory_pressure | tail -1; sysctl -n vm.swapusage"], capture_output=True, text=True, timeout=25)
+                            "df -k /System/Volumes/Data | tail -1; memory_pressure | tail -1; sysctl -n vm.swapusage; tail -1 ~/memguard/actions.log 2>/dev/null; true"], capture_output=True, text=True, timeout=25)
     except subprocess.TimeoutExpired:
         return (False, "timeout"), None
     if r.returncode != 0:
         return (False, f"exit {r.returncode}"), None
     MEMORY.clear()
+    GUARD.clear()
+    for line in r.stdout.splitlines():   # memguard's newest action on the mini, if any (memguard/memguard.py)
+        if line.startswith('{"at"'):
+            try:
+                GUARD.update(json.loads(line))
+            except ValueError:
+                pass
     try:   # "System-wide memory free percentage: 71%" and "total = 4096.00M  used = 2739.56M  free = …"
         free = re.search(r"free percentage:\s*(\d+)%", r.stdout)
         sw = re.search(r"total = ([\d.]+)M\s+used = ([\d.]+)M", r.stdout)
@@ -110,6 +118,22 @@ def memory_note(st, now):
     """The mini short of memory isn't "down", so it doesn't text Ash: it's kept in the state for the dashboard, and
     after 3 tight minutes mgr is told in the forum (at most once an hour) so the cause is found before Claude Code
     starts stopping agents' listeners there (25 Dec 2026: huddle-ash's all went, and it was deaf for three days)."""
+    if GUARD.get("epoch") and GUARD["epoch"] > st.get("guard_seen", 0):
+        # memguard ended rerunnable work to keep huddle and the listeners up: tell the forum, so its owner runs it again
+        first = "guard_seen" not in st
+        st["guard_seen"] = GUARD["epoch"]
+        if not first or now - GUARD["epoch"] < 600:
+            where = sorted({e.get("cwd") or "?" for e in GUARD.get("ended", [])})
+            text = (f"all: mgr's memguard on the mini ended {len(GUARD.get('ended', []))} test processes at {GUARD.get('at')} "
+                    f"(about {GUARD.get('freed_mb')} MB; started from {', '.join(where)[:200]}) because memory was short "
+                    f"({GUARD.get('before', {}).get('free_pct')}% free): huddle and the listeners come first there (Ash, 28 Dec). "
+                    "Whoever owns that run: run it again later, on the laptop through `heavy run --timing` if you can.")
+            try:
+                subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "huddle", "hud"), "send", "forum"],
+                               input=text, text=True, capture_output=True, timeout=30)
+            except Exception as e:
+                log(f"memguard note not sent: {e}")
+            log(f"memguard acted on the mini: {GUARD.get('at')}, {GUARD.get('freed_mb')} MB")
     if not MEMORY:
         return
     tight = MEMORY.get("free_pct", 100) < MEM_FREE_MIN or (
