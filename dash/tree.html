@@ -129,6 +129,18 @@
   .job .jp li { padding-left: 18px; text-indent: -18px; }
   .job .jp li.todo { color: var(--dim); } .job .jp li.done::before { content: "✓  "; color: var(--ok); }
   .job .jp li.doing::before { content: "…  "; color: var(--ok); } .job .jp li.todo::before { content: "·  "; }
+  .jmore { font-size: 12px; color: var(--dim); white-space: nowrap; }
+  /* hops: the same lozenges, squarer, with a state mark; no fill (a hop is done or it isn't) */
+  .job.hop { border-radius: 7px; background: color-mix(in srgb, var(--fg) 4%, transparent); }
+  .job.hop .hg { flex: none; width: 13px; text-align: center; font-size: 10px; color: var(--dim); }
+  .job.hop.planned { border-style: dashed; color: var(--dim); }
+  .job.hop.started { border-color: color-mix(in srgb, var(--ok) 60%, transparent); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+  .job.hop.started .hg { color: var(--ok); animation: pulse 1.6s ease-in-out infinite; }
+  .job.hop.over, .job.hop.paused, .job.hop.blocked { border-color: color-mix(in srgb, var(--i) 60%, transparent); background: color-mix(in srgb, var(--i) 16%, transparent); }
+  .job.hop.over .jn, .job.hop.paused .jn, .job.hop.blocked .jn, .job.hop.paused .hg, .job.hop.blocked .hg { color: var(--i); }
+  .job.hop.done { color: var(--dim); } .job.hop.done .hg { color: var(--ok); }
+  .job.hop.failed { border-color: color-mix(in srgb, var(--w) 70%, transparent); } .job.hop.failed .hg, .job.hop.failed .jn { color: var(--w); }
+  @media (prefers-reduced-motion: reduce) { .job.hop.started .hg { animation: none; } }
   details[open] > summary .job.below { display: none; }
   details[open] > summary .jobs:not(:has(.job:not(.below))) { display: none; }
   button.qi .j { color: var(--ok); }
@@ -165,6 +177,7 @@
     <button class="f" data-f="q">questions for Ash</button>
     <button class="f" data-f="i">issues</button>
     <button class="f" data-f="j">jobs</button>
+    <button class="f" data-f="h" title="hops: each a small piece of work with a one-screen plan and report">hops</button>
   </div>
   <div class="totals" id="totals"></div>
   <a class="dl" href="/architecture" style="text-decoration:none" title="the architecture standard, the policies and each project's map, one line each">architecture</a>
@@ -392,6 +405,23 @@ document.addEventListener("click", e => {
 }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") closePanel(); });
 
+function hopHtml(h) {
+  const glyph = { planned: "○", started: "●", paused: "❙❙", blocked: "❙❙", done: "✓", failed: "✕" }[h.state] || "·";
+  const words = (h.goal || "").split(/\s+/), short = words.length > 10 ? words.slice(0, 10).join(" ") + "…" : (h.goal || "");
+  const dur = m => m == null ? "" : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+  const over = h.state === "started" && h.mins > 60;
+  const tail = h.state === "started" ? dur(h.mins) : h.state === "planned" ? "" : h.state === "done" ? dur(h.mins) : h.state;
+  const row = (k, v) => v ? `<div><span class="m">${k}</span> ${md(v)}</div>` : "";
+  const pop = `<span class="jp"><b>${md(h.goal || "")}</b>`
+    + `<span class="m">${[h.from, h.moniker, h.sub ? "sub: " + h.sub : "", h.state + (h.mins != null && h.state !== "planned" ? " · " + dur(h.mins) : ""), h.job ? "job: " + h.job : ""].filter(Boolean).map(esc).join(" · ")}</span>`
+    + row("where", h.where) + row("check", h.check) + row(h.state === "blocked" ? "waiting on" : "why", h.why)
+    + (h.report ? `<div style="margin-top:6px;white-space:pre-wrap">${md(h.report)}</div>` : "")
+    + row("undo", h.commit) + (h.link ? `<div><a href="${esc(h.link)}" target="_blank">${esc(h.link)}</a></div>` : "") + `</span>`;
+  return `<span class="job hop ${h.state}${over ? " over" : ""}">`
+    + `<span class="hg">${glyph}</span>` + (h.from ? `<span class="jf">${esc(h.from)}</span>` : "") + `<span class="jl">${esc(short)}</span>`
+    + (tail ? `<span class="jn">${esc(tail)}</span>` : "") + pop + `</span>`;
+}
+
 function jobHtml(j) {
   const count = j.state === "done" ? "done" : j.state === "stuck" ? "stuck" : j.total ? `${j.done}/${j.total}` : j.pct !== null ? `${j.pct}%` : "";
   const open = j.pct === null && j.state === "going";
@@ -431,6 +461,12 @@ function node(n, path) {
   const below = expandable ? [].concat(...kids.map(deep)) : [];
   const jobsLine = (own.length || below.length) ? `<div class="jobs">` + own.map(jobHtml).join("")
     + below.map(j => jobHtml(j).replace('class="job ', 'class="job below ')).join("") + `</div>` : "";
+  // hops: the atoms of progress (Ash, 2026-12-28), from the one feed; shown like jobs, a collapsed node showing its children's
+  const hdeep = c => (c.hops || []).map(h => ({ ...h, from: c.name })).concat(...(c.children || []).map(hdeep));
+  const hbelow = expandable ? [].concat(...kids.map(hdeep)) : [];
+  const hown = n.hops || [];
+  const hopsLine = (hown.length || hbelow.length) ? `<div class="jobs hops">` + hown.map(hopHtml).join("")
+    + hbelow.map(h => hopHtml(h).replace('class="job ', 'class="job below ')).join("") + `</div>` : "";
   let right = "";
   if (n.kind === "sub") right = `<span class="line">${md(n.line || "")}</span>`;
   else if (n.kind === "group") right = "";
@@ -444,10 +480,11 @@ function node(n, path) {
     + `<span class="name">${esc(n.name)}</span>`
     + (n.kind === "project" && n.host === "mini" ? '<span class="host">mini</span>' : "")
     + (n.role === "agent" ? `<span class="host" title="a persistent subagent of ${esc((n.parent || ""))}">subagent</span>` : "")
-    + badges + right + `</div>` + jobsLine + chips;
+    + badges + right + `</div>` + jobsLine + hopsLine + chips;
   const inner = kids.map(k => node(k, id)).join("");
   const cls = `node ${n.kind}` + (filter === "q" && !n.q ? " hidden" : "") + (filter === "i" && !n.i ? " hidden" : "")
-    + (filter === "j" && !n.j ? " hidden" : "");
+    + (filter === "j" && !n.j ? " hidden" : "")
+    + (filter === "h" && !Object.values(n.h || {}).some(Boolean) ? " hidden" : "");
   if (!expandable) return `<div class="${cls}">${head}</div>`;
   const open = filter !== "all" ? true : (openState[id] ?? false);
   return `<div class="${cls}"><details data-id="${esc(id)}" ${open ? "open" : ""}><summary>${head}</summary>${inner}</details></div>`;
@@ -460,7 +497,10 @@ async function load() {
     d.roots.forEach(r => { q += r.q; i += r.i; });
     byId["*"] = { name: "Everything", kind: "group", children: d.roots, q, i, w: d.roots.reduce((s, r) => s + (r.w || 0), 0) };
     const jobs = d.roots.reduce((t, r) => t + (r.j || 0), 0);
-    $("#totals").innerHTML = (jobs ? `<span class="jmore" style="align-self:center">${plural(jobs, "job")} in progress</span>` : "") + qiButton(byId["*"], "*");
+    const hh = d.roots.reduce((a, r) => { for (const k in (r.h || {})) a[k] = (a[k] || 0) + r.h[k]; return a; }, {});
+    const hopsTotal = [hh.going ? `${plural(hh.going, "hop")} running` : "", hh.held ? `<span style="color:var(--i)">${hh.held} paused</span>` : "",
+      hh.planned ? `${hh.planned} planned` : "", hh.done ? `${hh.done} done today` : "", hh.failed ? `<span style="color:var(--w)">${hh.failed} failed</span>` : ""].filter(Boolean).join(" · ");
+    $("#totals").innerHTML = (jobs ? `<span class="jmore" style="align-self:center">${plural(jobs, "job")} in progress</span>` : "") + (hopsTotal ? `<span class="jmore" style="align-self:center">${hopsTotal}</span>` : "") + qiButton(byId["*"], "*");
     $("#meta").textContent = `updated ${d.made}` + (d.mini_error ? ` · mini: ${d.mini_error}` : "");
     $("#tree").innerHTML = `<div class="root">${d.roots.map(r => node(r, "")).join("")}</div>`
       + (d.missing.length ? `<p class="foot">No status file yet: ${d.missing.map(esc).join(", ")}. Each agent keeps <code>.mgr/status.md</code> in its project.</p>` : "");

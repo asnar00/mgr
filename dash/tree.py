@@ -172,6 +172,73 @@ def people_huddles():
     return out
 
 
+HOPS = Path(os.environ.get("MISO_HOPS") or Path.home() / ".miso/hops")
+
+
+def hops(name, now=None):
+    """A project's hops from the one feed (~/.miso/hops/<project>.jsonl, how-we-work "Sections 2 and 6"; Ash,
+    2026-12-28: "track progress in 'hops' across all projects from the main tree view"). Lines are folded by id into
+    {id, goal, state, moniker, sub, job, where, check, report, why, on, commit, link, planned, started, ended}.
+    state: planned, started, paused, blocked, done, failed. Kept: every hop still open, and those that ended in the
+    last 24 hours. Laptop only for now: the mini's feed isn't fetched yet."""
+    now = now or time.time()
+    try:
+        lines = (HOPS / f"{name}.jsonl").read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    by, order = {}, []
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        i = r.get("id")
+        if not i:
+            continue
+        if i not in by:
+            by[i] = {"id": i, "goal": "", "state": "planned"}
+            order.append(i)
+        h, ev, at = by[i], r.get("event", ""), r.get("at")
+        for k in ("goal", "moniker", "sub", "job", "where", "check", "report", "link", "commit", "on", "replaces", "after", "with"):
+            if r.get(k):
+                h[k] = r[k]
+        if ev == "planned":
+            h["planned"] = at
+        elif ev == "started":
+            h["state"], h["started"] = "started", at
+        elif ev in ("paused", "blocked"):
+            h["state"], h["why"] = ev, r.get("why") or r.get("report") or r.get("on") or ""
+        elif ev in ("done", "failed"):
+            h["state"], h["ended"] = ev, at
+        if r.get("replaces") in by and ev == "planned":   # a replanned hop takes the old one's place
+            by[r["replaces"]]["state"] = "replaced"
+
+    def secs(t):
+        if isinstance(t, (int, float)):
+            return float(t)
+        try:
+            return time.mktime(time.strptime(str(t)[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone if str(t).endswith("Z") \
+                else time.mktime(time.strptime(str(t)[:19].replace(" ", "T"), "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, TypeError):
+            return 0.0
+    out = []
+    for i in order:
+        h = by[i]
+        if h["state"] == "replaced":
+            continue
+        for k in ("planned", "started", "ended"):
+            if k in h:
+                h[k] = int(secs(h[k]))
+        if h["state"] in ("done", "failed") and now - h.get("ended", 0) > 86400:
+            continue
+        if h["state"] == "started":
+            h["mins"] = int((now - h.get("started", now)) / 60)
+        elif h.get("ended") and h.get("started"):
+            h["mins"] = int((h["ended"] - h["started"]) / 60)
+        out.append(h)
+    return out
+
+
 def gather(state, ssh):
     projects = state.get("projects", [])
     parents = (state.get("ui") or {}).get("parents") or {}
@@ -194,7 +261,17 @@ def gather(state, ssh):
             if f.is_file():
                 text = f.read_text(errors="replace")
         st = parse(text) if text else None
-        nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown",
+        hs = hops(name)
+        if hs and st:   # a job with no measure of its own takes its hops as its milestones
+            for j in st["jobs"]:
+                mine = [h for h in hs if h.get("job") and h["job"].strip().lower() == j["label"].strip().lower()]
+                if mine and not j["milestones"] and j["pct"] is None and j["state"] == "going":
+                    j["milestones"] = [{"text": h["goal"], "state": {"done": "done", "started": "doing", "paused": "doing",
+                                        "blocked": "doing"}.get(h["state"], "todo")} for h in mine]
+                    d = sum(1 for m in j["milestones"] if m["state"] == "done")
+                    half = sum(1 for m in j["milestones"] if m["state"] == "doing")
+                    j["done"], j["total"], j["pct"] = d, len(mine), round(100 * (d + 0.5 * half) / len(mine))
+        nodes[name] = {"name": name, "host": host, "agent": p.get("status") or "unknown", "hops": hs,
                        "status": st, "parent": fixed.get(name) or (st or {}).get("parent") or "",
                        "children": [], "kind": "project", "role": kinds.get(name, "")}
     try:  # projects that aren't miso projects here (e.g. Laura's frame:work), status kept by mgr
@@ -237,6 +314,10 @@ def gather(state, ssh):
             q, i, w = q + cq, i + ci, w + cw
         n["q"], n["i"], n["w"] = q, i, w
         n["j"] = sum(1 for x in st.get("jobs", []) if x["state"] != "done") + sum(c.get("j", 0) for c in n["children"])
+        hs = n.get("hops") or []
+        n["h"] = {k: sum(1 for x in hs if x["state"] in v) + sum(c.get("h", {}).get(k, 0) for c in n["children"])
+                  for k, v in (("going", ("started",)), ("held", ("paused", "blocked")), ("planned", ("planned",)),
+                               ("done", ("done",)), ("failed", ("failed",)))}
         return q, i, w
 
     order = {nm: k for k, nm in enumerate(p.get("name") for p in projects)}
