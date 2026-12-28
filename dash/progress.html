@@ -1,0 +1,148 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Progress</title>
+<!-- The progress report, written by no one (Ash, 2026-12-28: "it would be good if progress reports happened through
+     automated scripts rather than requiring you in the loop"). Everything here is read from /api/tree: the hops feed
+     (~/.miso/hops/<project>.jsonl, each hop's own plan and report) and each project's .mgr/status.md. No agent writes
+     or summarises it; a hop's report is its author's words, shown whole. -->
+<style>
+  :root { --bg:#141414; --fg:#e8e8e8; --dim:#8d8d8d; --line:#2b2b2b; --ok:#5fbf6b; --i:#e8935a; --w:#e06a6a; --q:#6aa5f0; --card:#1b1b1b; }
+  @media (prefers-color-scheme: light) { :root { --bg:#fafafa; --fg:#1b1b1b; --dim:#6b6b6b; --line:#dedede; --ok:#2f8f3e; --i:#c2621f; --w:#c23b3b; --q:#2f6fc2; --card:#fff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 Inter, -apple-system, system-ui, sans-serif; }
+  header { position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--line); padding:14px 22px; display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; z-index:3; }
+  h1 { font-size:20px; margin:0 6px 0 0; }
+  .dim { color:var(--dim); } a { color:#b9a3f0; }
+  button { font:inherit; color:var(--fg); background:none; border:1px solid var(--line); border-radius:999px; padding:3px 13px; cursor:pointer; }
+  button.on { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+  main { padding:8px 22px 60px; max-width:1100px; }
+  h2 { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:26px 0 8px; font-weight:600; }
+  h2 b { color:var(--fg); font-weight:600; }
+  .totals { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+  .tot { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:8px 14px; min-width:110px; }
+  .tot b { display:block; font-size:22px; } .tot.need b { color:var(--i); } .tot.run b { color:var(--ok); }
+  .grp { margin:0 0 14px; }
+  .grp > .gh { display:flex; gap:10px; align-items:baseline; margin:12px 0 4px; }
+  .gh .p { font-weight:600; } .gh .j { color:var(--dim); }
+  .meter { flex:none; width:90px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; align-self:center; }
+  .meter i { display:block; height:100%; background:var(--ok); }
+  details.hop { border-top:1px solid var(--line); }
+  details.hop > summary { list-style:none; display:flex; gap:10px; padding:6px 2px; cursor:pointer; align-items:baseline; }
+  details.hop > summary::-webkit-details-marker { display:none; }
+  .g { width:16px; text-align:center; flex:none; font-size:11px; color:var(--dim); }
+  .done .g, .started .g { color:var(--ok); } .paused .g, .blocked .g, .over .g { color:var(--i); } .failed .g { color:var(--w); }
+  .t { flex:1; min-width:0; } .t .s { color:var(--dim); }
+  .n { color:var(--dim); font-size:12px; white-space:nowrap; }
+  .paused .n, .blocked .n, .over .n { color:var(--i); }
+  .d { margin:0 0 10px 26px; padding:8px 12px; background:var(--card); border-radius:8px; font-size:14px; }
+  .d div { margin:2px 0; } .d .k { color:var(--dim); margin-right:6px; } .d .r { white-space:pre-wrap; margin:6px 0; }
+  .none { color:var(--dim); padding:6px 2px; }
+  code { font:13px ui-monospace, Menlo, monospace; }
+</style>
+<header>
+  <h1>Progress</h1>
+  <span class="dim" id="made"></span>
+  <span id="since"></span>
+  <span style="flex:1"></span>
+  <span class="dim">read from the hops feed and status files; no one writes this page</span>
+  <a href="/project-tree">project tree</a>
+</header>
+<main id="main"><p class="dim">loading…</p></main>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const SPANS = [["1 h", 3600], ["3 h", 10800], ["today", "day"], ["24 h", 86400]];
+let span = localStorage.progressSpan || "today";
+const dur = m => m == null ? "" : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+const clock = t => t ? new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+const GLYPH = { planned: "○", started: "●", paused: "❙❙", blocked: "❙❙", done: "✓", failed: "✕" };
+
+function waiting(h) {   // the "Waiting: …" line of a hop's report, when it is waiting on something
+  const m = /Waiting:\s*([^\n]+)/i.exec(h.report || "");
+  if (!m) return "";
+  const w = m[1].trim().replace(/\.$/, "");
+  return /^(nothing|no one|none|nobody|-)\b/i.test(w) ? "" : w;
+}
+function hopRow(h, now) {
+  const over = h.state === "started" && h.mins > 60;
+  const first = (h.report || "").split(/(?<=\.)\s|\n/)[0];
+  const tail = h.state === "done" || h.state === "failed" ? `${clock(h.ended)} · ${dur(h.mins)}` : h.state === "started" ? `${dur(h.mins)} so far`
+    : h.state === "planned" ? "" : h.state;
+  const row = (k, v) => v ? `<div><span class="k">${k}</span>${esc(v)}</div>` : "";
+  return `<details class="hop ${h.state}${over ? " over" : ""}"><summary><span class="g">${GLYPH[h.state] || "·"}</span>`
+    + `<span class="t">${esc(h.goal)}${h.state === "done" && first ? ` <span class="s">— ${esc(first)}</span>` : ""}`
+    + `${["paused", "blocked"].includes(h.state) && h.why ? ` <span class="s">— ${esc(h.why)}</span>` : ""}</span>`
+    + `<span class="n">${esc(tail)}</span></summary><div class="d">`
+    + `<div class="dim">${[h.moniker, h.sub ? "sub: " + h.sub : "", h.id].filter(Boolean).map(esc).join(" · ")}</div>`
+    + row("where", h.where) + row("check", h.check) + row("waiting on", h.state === "blocked" || h.state === "paused" ? h.why : "")
+    + (h.report ? `<div class="r">${esc(h.report)}</div>` : "") + row("undo", h.commit)
+    + (h.link ? `<div><a href="${esc(h.link)}" target="_blank">${esc(h.link)}</a></div>` : "") + `</div></details>`;
+}
+function draw(d) {
+  const now = typeof d.made === "number" ? d.made : Date.now() / 1000;
+  const from = span === "day" || span === "today" ? new Date(new Date().setHours(0, 0, 0, 0)) / 1000 : now - Number(span);
+  const all = [];
+  const walk = n => { (n.hops || []).forEach(h => all.push({ ...h, project: n.name })); (n.children || []).forEach(walk); };
+  (d.roots || []).forEach(walk);
+  const jobs = [];   // each project's own jobs, for stuck ones and the ones linked to hops
+  const walkJ = n => { ((n.status || {}).jobs || []).forEach(j => jobs.push({ ...j, project: n.name })); (n.children || []).forEach(walkJ); };
+  (d.roots || []).forEach(walkJ);
+  const qs = [];
+  const walkQ = n => { ((n.status || {}).questions || []).forEach(q => qs.push({ q, project: n.name })); (n.children || []).forEach(walkQ); };
+  (d.roots || []).forEach(walkQ);
+
+  const held = all.filter(h => ["paused", "blocked"].includes(h.state) || (h.state === "started" && h.mins > 60));
+  // a finished hop's "Waiting: …" still counts only while it is the newest thing in its job: a later hop there
+  // (started or done after it) is taken as having picked it up, and a wait that names Ash always shows
+  const later = h => all.some(o => o !== h && o.project === h.project && (o.job || "") === (h.job || "") && h.job
+    && Math.max(o.started || 0, o.ended || 0) > (h.ended || 0));
+  const waits = all.filter(h => h.state === "done" && (h.ended || 0) >= from && waiting(h) && (/\bAsh\b/.test(waiting(h)) || !later(h)));
+  const stuck = jobs.filter(j => j.state === "stuck");
+  const running = all.filter(h => h.state === "started" && !(h.mins > 60));
+  const done = all.filter(h => ["done", "failed"].includes(h.state) && (h.ended || 0) >= from).sort((a, b) => b.ended - a.ended);
+  const planned = all.filter(h => h.state === "planned");
+
+  const group = list => {   // project → job → hops
+    const g = {};
+    list.forEach(h => { const k = h.project + "\x1f" + (h.job || "other hops"); (g[k] = g[k] || []).push(h); });
+    return Object.entries(g).map(([k, hs]) => {
+      const [p, j] = k.split("\x1f");
+      const every = all.filter(h => h.project === p && (h.job || "other hops") === j);
+      const dn = every.filter(h => h.state === "done").length;
+      return `<div class="grp"><div class="gh"><span class="p">${esc(p)}</span><span class="j">${esc(j)}</span>`
+        + `<span class="meter" title="${dn} of ${every.length} hops done"><i style="width:${Math.round(100 * dn / every.length)}%"></i></span>`
+        + `<span class="n">${dn}/${every.length}</span></div>${hs.map(h => hopRow(h, now)).join("")}</div>`;
+    }).join("");
+  };
+  const sect = (title, n, body, empty) => `<h2>${title} <b>${n}</b></h2>` + (n ? body : `<div class="none">${empty}</div>`);
+
+  document.getElementById("made").textContent = "as of " + (typeof d.made === "string" ? d.made : clock(now));
+  document.getElementById("since").innerHTML = SPANS.map(([t, v]) => `<button data-v="${v}" class="${String(v) === String(span) || (v === "day" && span === "today") ? "on" : ""}">${t}</button>`).join(" ");
+  document.getElementById("main").innerHTML =
+    `<div class="totals"><div class="tot need"><b>${held.length + waits.length + stuck.length}</b>to look at</div>`
+    + `<div class="tot run"><b>${running.length}</b>running</div><div class="tot"><b>${done.filter(h => h.state === "done").length}</b>done in this span</div>`
+    + `<div class="tot"><b>${planned.length}</b>planned</div><div class="tot"><b>${qs.length}</b>questions for you</div></div>`
+    + sect("To look at", held.length + waits.length + stuck.length,
+        group(held)
+        + (waits.length ? `<div class="grp"><div class="gh"><span class="p">finished, but waiting on something</span></div>`
+            + waits.map(h => hopRow({ ...h, goal: `${h.project}: ${h.goal} — waiting: ${waiting(h)}` }, now)).join("") + `</div>` : "")
+        + (stuck.length ? `<div class="grp"><div class="gh"><span class="p">jobs marked stuck</span></div>`
+            + stuck.map(j => `<details class="hop blocked"><summary><span class="g">❙❙</span><span class="t">${esc(j.project)}: ${esc(j.label)} <span class="s">— ${esc(j.note || "")}</span></span></summary></details>`).join("") + `</div>` : ""),
+        "nothing paused, blocked, over its hour or waiting")
+    + sect("Running now", running.length, group(running), "nothing running")
+    + sect("Done in this span", done.length, group(done), "nothing finished in this span")
+    + sect("Planned next", planned.length, group(planned), "nothing planned")
+    + (qs.length ? `<h2>Questions for you <b>${qs.length}</b></h2><div class="none">on the <a href="/project-tree">project tree</a>, under "questions for Ash"</div>` : "");
+}
+let keep = new Set();
+async function load() {
+  keep = new Set([...document.querySelectorAll("details.hop[open]")].map(x => x.querySelector(".d .dim")?.textContent));
+  try {
+    const d = await (await fetch("/api/tree")).json();
+    draw(d);
+    document.querySelectorAll("details.hop").forEach(x => { if (keep.has(x.querySelector(".d .dim")?.textContent)) x.open = true; });
+  } catch (e) { document.getElementById("made").textContent = "can't read /api/tree: " + e; }
+}
+document.addEventListener("click", e => { const b = e.target.closest("#since button"); if (b) { span = b.dataset.v; localStorage.progressSpan = span; load(); } });
+load(); setInterval(load, 30000);
+</script>

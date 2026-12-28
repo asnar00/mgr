@@ -469,6 +469,8 @@ class Handler(BaseHTTPRequestHandler):
             import arch
             body = json.dumps(arch.gather(), ensure_ascii=False).encode()
             ctype = "application/json; charset=utf-8"
+        elif self.path.split("?")[0] in ("/progress", "/progress/"):   # the progress report no one writes (Ash, 2026-12-28)
+            body, ctype = (HERE / "progress.html").read_bytes(), "text/html; charset=utf-8"
         elif self.path.split("?")[0] in ("/architecture", "/architecture/"):
             body, ctype = (HERE / "arch.html").read_bytes(), "text/html; charset=utf-8"
         elif self.path.split("?")[0] in ("/project-tree", "/project-tree/"):
