@@ -62,7 +62,8 @@ def why_not():
                 # Connected isn't playing: Ash's show tab keeps Frankie connected all day (fusion-ash, forum #953).
                 # Free only when the page itself says, freshly, that the transport is stopped; a job pauses when it starts.
                 hud = st.get("hud") or {}
-                stopped = (hud.get("transport") or {}).get("playing") is False and hud.get("following") == "stopped"
+                # (transport is null after a reload, before he has first played: fusion-ash, forum #959)
+                stopped = hud.get("following") == "stopped" and (hud.get("transport") or {}).get("playing") is not True
                 if not stopped or st.get("hudStale") or (st.get("hudAge") or 1e9) > 5000:
                     return "Frankie / the room is playing, or its state isn't known (ftr.connected)"
     except Exception:
