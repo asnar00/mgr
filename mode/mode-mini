@@ -1,0 +1,10 @@
+#!/bin/sh
+# mode, on the mini: read-only. The mode is set on the laptop (mgr's mode/mode.py), which copies
+# ~/.miso/mode here each time it changes. No file means rehearsal. To change it, Ash tells a laptop agent.
+F="$HOME/.miso/mode"
+m=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('mode','rehearsal'))" "$F" 2>/dev/null || echo rehearsal)
+case "${1:-}" in
+  ""|get) echo "$m" ;;
+  json) cat "$F" 2>/dev/null || echo '{"mode": "rehearsal"}' ;;
+  *) echo "mode: on the mini it only reads ($m). To change it, Ash tells an agent on the laptop." >&2; exit 2 ;;
+esac

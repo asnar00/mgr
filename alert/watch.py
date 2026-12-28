@@ -260,6 +260,11 @@ def room_sync(st, now):
 
 
 def main():
+    try:   # the system-wide mode's housekeeping (a timed show mode ending, the 4-hour reminder): mode/mode.py
+        subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mode", "mode.py"), "tick"],
+                       capture_output=True, timeout=180)
+    except Exception:
+        pass
     if "--test" in sys.argv:
         print(text_ash("mgr: test text from the mac mini watcher. If you got this, alerts will reach you."))
         return

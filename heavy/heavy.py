@@ -40,6 +40,13 @@ def why_not():
     """None if the laptop is free for heavy work, else the reason."""
     if os.path.exists(os.path.join(HOME, ".miso", "show-mode")):
         return "show mode"
+    mode = "rehearsal"   # Ash's system-wide mode (mode/mode.py, 2026-12-28); no file means rehearsal
+    try:
+        mode = json.load(open(os.path.join(HOME, ".miso", "mode"))).get("mode", mode)
+    except Exception:
+        pass
+    if mode == "show":
+        return "show mode"
     dh = os.path.join(HOME, ".local", "bin", "demo-hold")
     if os.path.exists(dh):
         try:
@@ -51,7 +58,7 @@ def why_not():
     try:
         with urllib.request.urlopen("http://127.0.0.1:5181/pad/status", timeout=3) as r:
             st = json.load(r)
-            if (st.get("ftr") or {}).get("connected"):
+            if mode != "dev" and (st.get("ftr") or {}).get("connected"):   # dev mode: heavy jobs run even while he plays
                 # Connected isn't playing: Ash's show tab keeps Frankie connected all day (fusion-ash, forum #953).
                 # Free only when the page itself says, freshly, that the transport is stopped; a job pauses when it starts.
                 hud = st.get("hud") or {}
