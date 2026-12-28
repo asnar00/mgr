@@ -73,6 +73,7 @@ def online():
     return any(http_ok(u, 8)[0] for u in ONLINE)
 
 
+WAKER = {}         # the mini's listener for its agents (waker/install.sh): up, deaf (it can't reach huddle)
 GUARD = {}         # memguard's newest action on the mini, as last read
 MEMORY = {}        # the mini's memory as last read: free_pct, swap_used_mb, swap_total_mb
 MEM_FREE_MIN, SWAP_MAX = 15, 0.85   # tight: under 15% free, or swap over 85% of what's allotted
@@ -84,13 +85,17 @@ def ssh_ok():
     The same call reads free memory and swap into MEMORY (see memory_note)."""
     try:
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(),
-                            "df -k /System/Volumes/Data | tail -1; memory_pressure | tail -1; sysctl -n vm.swapusage; tail -1 ~/memguard/actions.log 2>/dev/null; true"], capture_output=True, text=True, timeout=25)
+                            "df -k /System/Volumes/Data | tail -1; memory_pressure | tail -1; sysctl -n vm.swapusage; tail -1 ~/memguard/actions.log 2>/dev/null; "
+                            "launchctl list org.mgr.waker 2>/dev/null | grep -q '\"PID\"' && echo WAKER_UP || echo WAKER_DOWN; "
+                            "test -f ~/.miso/waker-deaf && echo WAKER_DEAF; true"], capture_output=True, text=True, timeout=25)
     except subprocess.TimeoutExpired:
         return (False, "timeout"), None
     if r.returncode != 0:
         return (False, f"exit {r.returncode}"), None
     MEMORY.clear()
     GUARD.clear()
+    WAKER.clear()
+    WAKER.update(up="WAKER_UP" in r.stdout, deaf="WAKER_DEAF" in r.stdout, seen="WAKER_" in r.stdout)
     for line in r.stdout.splitlines():   # memguard's newest action on the mini, if any (memguard/memguard.py)
         if line.startswith('{"at"'):
             try:
@@ -118,6 +123,25 @@ def memory_note(st, now):
     """The mini short of memory isn't "down", so it doesn't text Ash: it's kept in the state for the dashboard, and
     after 3 tight minutes mgr is told in the forum (at most once an hour) so the cause is found before Claude Code
     starts stopping agents' listeners there (25 Dec 2026: huddle-ash's all went, and it was deaf for three days)."""
+    if WAKER.get("seen"):
+        # The mini's one listener (org.mgr.waker) not running, or deaf for 2 minutes by its own word: every agent there
+        # is deaf at once, so after 3 minutes mgr hears in the forum and Ash by WhatsApp, at most once an hour.
+        w = st.setdefault("waker", {})
+        bad = "not running" if not WAKER["up"] else "can't reach huddle" if WAKER["deaf"] else ""
+        w.update(up=WAKER["up"], deaf=WAKER["deaf"], at=now, n=(w.get("n", 0) + 1) if bad else 0)
+        if bad and w["n"] >= DOWN_AFTER and now - w.get("told", 0) >= 3600:
+            w["told"] = now
+            here = os.path.dirname(os.path.abspath(__file__))
+            try:
+                subprocess.run([os.path.join(here, "..", "huddle", "hud"), "send", "forum"], text=True, capture_output=True,
+                               input=f"@mgr-ash @miso-ash the mini's listener (org.mgr.waker) {bad}, for 3 minutes: "
+                                     "the mini's agents hear nothing until it's back.", timeout=30)
+                subprocess.run([os.path.join(here, "alert-ash"), "--from", "mgr",
+                                f"The mini's agents can't hear huddle: their listener {bad} (3 minutes). mgr is on it."],
+                               capture_output=True, timeout=30)
+            except Exception as e:
+                log(f"waker note not sent: {e}")
+            log(f"mini waker: {bad}")
     if GUARD.get("epoch") and GUARD["epoch"] > st.get("guard_seen", 0):
         # memguard ended rerunnable work to keep huddle and the listeners up: tell the forum, so its owner runs it again
         first = "guard_seen" not in st
