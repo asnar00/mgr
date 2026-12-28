@@ -502,7 +502,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4000)))
                 url = str(d["url"])
-                assert re.match(r"https?://[^\s]+$", url)
+                # a web page, or a demo file inside one of Ash's projects (miso opens it; a page can't open file:// itself)
+                assert re.match(r"https?://[^\s]+$", url) or (
+                    url.startswith("file://") and ".." not in url and
+                    os.path.realpath(url[7:]).startswith(str(Path.home() / "projects") + "/") and os.path.isfile(url[7:]))
                 import urllib.parse, urllib.request
                 q = urllib.parse.urlencode({"project": "mgr", "url": url})
                 urllib.request.urlopen(f"http://127.0.0.1:{os.environ.get('MISO_PORT', '8720')}/open?{q}", timeout=4).read()
