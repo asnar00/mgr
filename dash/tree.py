@@ -112,7 +112,8 @@ def mini_files(ssh, paths):
     """{path: text} for the mini's status files; one ssh call, cached 60 s, fetched in the background."""
     def fetch():
         script = "for p in " + " ".join(f"'{p}'" for p in paths) + \
-                 "; do f=\"${p/#\\~/$HOME}/.mgr/status.md\"; [ -f \"$f\" ] && { echo \"@@@ $p\"; cat \"$f\"; }; done; true"
+                 "; do f=\"${p/#\\~/$HOME}/.mgr/status.md\"; [ -f \"$f\" ] && { echo \"@@@ $p\"; cat \"$f\"; }; done; " \
+                 "for f in ~/.miso/hops/*.jsonl; do [ -f \"$f\" ] && { echo \"@@@ hops:$(basename \"$f\" .jsonl)\"; tail -300 \"$f\"; }; done; true"
         try:
             r = subprocess.run(ssh + ["bash", "-s"], input=script, capture_output=True, text=True, timeout=20)
             files, cur = {}, None
@@ -175,16 +176,19 @@ def people_huddles():
 HOPS = Path(os.environ.get("MISO_HOPS") or Path.home() / ".miso/hops")
 
 
-def hops(name, now=None):
+def hops(name, now=None, text=None):
     """A project's hops from the one feed (~/.miso/hops/<project>.jsonl, how-we-work "Sections 2 and 6"; Ash,
     2026-12-28: "track progress in 'hops' across all projects from the main tree view"). Lines are folded by id into
     {id, goal, state, moniker, sub, job, where, check, report, why, on, commit, link, planned, started, ended}.
     state: planned, started, paused, blocked, done, failed. Kept: every hop still open, and those that ended in the
-    last 24 hours. Laptop only for now: the mini's feed isn't fetched yet."""
+    last 24 hours. The mini's feed comes with its status files (one ssh call, its last 300 lines per project)."""
     now = now or time.time()
+    lines = (text or "").splitlines()   # the mini's feed for this project, when it has one (fetched with its status files)
     try:
-        lines = (HOPS / f"{name}.jsonl").read_text(errors="replace").splitlines()
+        lines += (HOPS / f"{name}.jsonl").read_text(errors="replace").splitlines()
     except OSError:
+        pass
+    if not lines:
         return []
     by, order = {}, []
     for ln in lines:
@@ -261,7 +265,7 @@ def gather(state, ssh):
             if f.is_file():
                 text = f.read_text(errors="replace")
         st = parse(text) if text else None
-        hs = hops(name)
+        hs = hops(name, text=mfiles.get(f"hops:{name}"))
         if hs and st:   # a job with no measure of its own takes its hops as its milestones
             for j in st["jobs"]:
                 mine = [h for h in hs if h.get("job") and h["job"].strip().lower() == j["label"].strip().lower()]
