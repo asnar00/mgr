@@ -13,7 +13,8 @@ computer time without asking him; the laptop is both workshop and instrument).
 "Not free" means any of:
   - show mode: ~/.miso/show-mode exists (show-mode on, around a set);
   - a demo hold: `demo-hold status` exits 0 (demo-hold on [min] [why]; it always ends by itself);
-  - Frankie or the room is live: http://127.0.0.1:5181/pad/status has ftr.connected true.
+  - Frankie or the room is playing: http://127.0.0.1:5181/pad/status has ftr.connected true, unless its hud is
+    fresh and says the transport is stopped (connected but stopped counts as free, 2026-12-28).
 Heavy work is anything that takes many cores or the GPU for more than a few seconds: builds, whole test
 runs, analysis (demucs, SAM, Flamingo, separators), headless GPU tests, model downloads that fill the disk.
 Agents use this instead of asking Ash for a go to "borrow the GPU" or "run it while Frankie isn't playing".
@@ -26,7 +27,7 @@ D = os.path.join(HOME, ".heavy")
 LOCK = os.path.join(D, "lock")      # a folder: made atomically; holds info.json
 QUEUE = os.path.join(D, "queue")    # one file per waiter: <time>-<pid>.json
 LOG = os.path.join(D, "log")
-POLL = 15
+POLL = 5
 
 
 def log(msg):
@@ -49,8 +50,14 @@ def why_not():
             pass
     try:
         with urllib.request.urlopen("http://127.0.0.1:5181/pad/status", timeout=3) as r:
-            if (json.load(r).get("ftr") or {}).get("connected"):
-                return "Frankie / the room is live (ftr.connected)"
+            st = json.load(r)
+            if (st.get("ftr") or {}).get("connected"):
+                # Connected isn't playing: Ash's show tab keeps Frankie connected all day (fusion-ash, forum #953).
+                # Free only when the page itself says, freshly, that the transport is stopped; a job pauses when it starts.
+                hud = st.get("hud") or {}
+                stopped = (hud.get("transport") or {}).get("playing") is False and hud.get("following") == "stopped"
+                if not stopped or st.get("hudStale") or (st.get("hudAge") or 1e9) > 5000:
+                    return "Frankie / the room is playing, or its state isn't known (ftr.connected)"
     except Exception:
         pass
     return None
