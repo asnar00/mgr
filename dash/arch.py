@@ -58,11 +58,17 @@ def list_node(text):
         fs = re.split(r"(?<=[.:;])\s", text, 1)
         t, rest = fs[0].rstrip(".:"), (fs[1] if len(fs) > 1 else "")
     rest = re.sub(r"^[—–:-]\s*", "", rest)
-    node = {"title": t, "line": rest, "kind": "item", "tag": tag, "detail": ([["", clean(text)]] if rest and not facts else [])}
+    where = ""
+    wm = re.match(r"((?:[^—–]*`[^`]+`[^—–]*?))\s+[—–]\s+(.*)", rest)   # "`Type`, `file.ts` — what it is": the code names go to the detail
+    if wm:
+        where, rest = clean(wm.group(1)), wm.group(2)
+    node = {"title": t, "line": rest, "kind": "item", "tag": tag, "detail": ([["", clean(text)]] if rest and not facts and not where else [])}
+    if where and not facts:
+        node["detail"] = [["", rest], ["in the code", where]]
     if facts:
         f = dict(facts)
         node["kind"], node["tag"] = "data", f.get("owner") or f.get("owned by") or ""
-        node["detail"] = ([["", rest]] if rest else []) + facts
+        node["detail"] = ([["", rest]] if rest else []) + ([["in the code", where]] if where else []) + facts
         if f.get("twice"):
             node["twice"] = f["twice"]
     return node
