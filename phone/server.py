@@ -54,8 +54,8 @@ STATE = {"cards": load("cards.json", []), "actions": load("actions.json", []), "
          "seen": 0.0, "known": set(c["key"] for c in load("cards.json", []))}
 
 # ---- sign-in -------------------------------------------------------------------------------------------------
-# AUTH says how a phone request is known to be Ash's. "id": the session cookie of the sign-in service (id-ash's;
-# wired in auth_id.py once agreed). "dev": only for trying it on the laptop, never on the mini.
+# AUTH says how a phone request is known to be Ash's. "id": our own session cookie, given after the nøøb.org sign-in service
+# (id-ash's) vouches for him: auth_id.py. "dev": only for trying it on the laptop, never on the mini.
 AUTH = os.environ.get("HOPS_AUTH") or "id"
 
 
@@ -220,14 +220,25 @@ class H(BaseHTTPRequestHandler):
             return self.out(200, ICONS[512 if "512" in path else 180], "image/png")
         if path == "/sw.js":
             return self.out(200, (HERE / "sw.js").read_bytes(), "text/javascript; charset=utf-8")
+        if AUTH == "id" and path in ("/auth/back", "/auth/out"):
+            import auth_id
+            if path == "/auth/out":
+                return self.out(302, b"", extra=[("Location", "/signed-out")] + auth_id.out(self))
+            ok, headers, msg = auth_id.back(self)
+            log("sign-in:", msg)
+            if ok:
+                return self.out(302, b"", extra=[("Location", "/")] + headers)
+            return self.out(403, (msg + " Open the page again to retry.").encode(), "text/plain; charset=utf-8", headers)
+        if path == "/signed-out":
+            return self.out(200, b"Signed out.", "text/plain; charset=utf-8")
         me = who(self)
         if path == "/":
             if not me:
-                try:
-                    import auth_id
-                    return self.out(302, b"", extra=[("Location", auth_id.sign_in_url(ORIGIN + "/"))])
-                except Exception:
-                    return self.out(401, b"Sign-in isn't set up yet.", "text/plain; charset=utf-8")
+                if AUTH != "id":
+                    return self.out(401, b"Not signed in.", "text/plain; charset=utf-8")
+                import auth_id
+                where, remember = auth_id.start()
+                return self.out(302, b"", extra=[("Location", where), remember])
             return self.out(200, (HERE / "app.html").read_bytes(), "text/html; charset=utf-8", [
                 ("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self'")])
         if not me:
