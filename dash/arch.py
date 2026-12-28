@@ -130,6 +130,13 @@ def items(body):
     return out
 
 
+def leaves(nodes):
+    out = []
+    for n in nodes:
+        out += leaves(n["children"]) if n.get("children") else [n]
+    return out
+
+
 def standard():
     p = HOME / "projects/architecture.md"
     try:
@@ -196,12 +203,12 @@ def projects():
                 its = [{"title": clean(x)[:90], "line": "", "kind": "item", "detail": [["", clean(x)]]}
                        for x in re.split(r"\n\s*\n", body) if clean(x)]
             differs = bool(re.search(r"differ", h2, re.I))
-            if differs:
-                diffs += len(its)
-                for x in its:
+            if differs:   # each difference is a leaf; a group of them is only a heading
+                for x in leaves(its):
                     x["kind"] = "differs"
+                diffs += len(leaves(its))
             secs.append({"title": h2, "kind": "section", "children": its, "differs": differs})
-        mods = next((len(s["children"]) for s in secs if re.match(r"(modules|parts)", s["title"], re.I)), 0)
+        mods = next((len(leaves(s["children"])) for s in secs if re.match(r"(modules|parts)", s["title"], re.I)), 0)
         out.append({"title": name, "kind": "project", "line": intro, "children": secs, "modules": mods, "differs": diffs,
                     "updated": int(Path(p).stat().st_mtime), "path": p.replace(str(HOME), "~")})
     return {"title": "Projects", "kind": "group", "line": "each project's map: its modules, what each owns, where today's code differs",
