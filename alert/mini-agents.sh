@@ -7,11 +7,15 @@
 # Why: on 28 Dec 2026 the mini's Claude Code login expired; every agent there stopped answering for two days,
 # the waker kept "starting" sessions that stopped at the sign-in screen, and nobody was told.
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+# The agents here sign in with a one-year token (claude setup-token, 2026-12-30), set for their shells in ~/.zprofile:
+# ask as they would. The token's own end date isn't reported by claude, so it is kept in ~/mgr-agents/token-expires.
+[ -r "$HOME/.secrets/claude-code-token" ] && export CLAUDE_CODE_OAUTH_TOKEN="$(cat "$HOME/.secrets/claude-code-token")"
+export TOKEN_EXPIRES="$(cat "$HOME/mgr-agents/token-expires" 2>/dev/null)"
 claude auth status 2>/dev/null | python3 -c '
-import sys, json
+import sys, json, os
 try:
     d = json.load(sys.stdin)
-    print("LOGIN", "true" if d.get("loggedIn") else "false", d.get("loginExpiresAt") or "-")
+    print("LOGIN", "true" if d.get("loggedIn") else "false", d.get("loginExpiresAt") or os.environ.get("TOKEN_EXPIRES") or "-")
 except Exception:
     print("LOGIN false -")'
 down=""; n=0
