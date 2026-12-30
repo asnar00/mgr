@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""test-browser: every hidden test browser is started through this, so none is left running.
+
+Ash, 2026-12-28, after leftover hidden browsers starved the sound: "maybe "opening a test browser"
+should add it to a registry that we check internally every so often". Steward's go and conditions:
+forum #1160; what music's checks need: #1162.
+
+As the browser (give this file as Playwright's or patchright's executable_path, or run it with the
+browser's own arguments): it records pid, owner, why, profile, parent and a time limit, adds the mute
+flags, then becomes the real browser (exec: same pid, same pipes). Settings come from the environment:
+
+  TEST_BROWSER_OWNER    who it belongs to (default: the project folder it was started in)
+  TEST_BROWSER_WHY      what it is for
+  TEST_BROWSER_MINUTES  its time limit (default 10, at most 180)
+  TEST_BROWSER_STAYS=1  a service meant to keep running (never closed, shown as "stays")
+  TEST_BROWSER_WAIT     seconds to wait for a free place first (at most 2 run at once); default: don't wait
+  TEST_BROWSER_BIN      the real browser (default: the newest Playwright chromium headless shell)
+
+Commands:
+  test-browser list [--json]         what is registered and running, and the count
+  test-browser wait [SECONDS]        wait until fewer than 2 are running (exit 1 if it never comes)
+  test-browser more PID MINUTES      give a registered browser more time
+  test-browser register PID --owner X --why Y [--stays] [--minutes N]   record one already running
+  test-browser check [--dry]         the regular pass (launchd, every minute)
+
+The check closes only registered browsers that are past their limit or whose parent has gone, and only
+after the pid, its start time and its profile all still match. A hidden browser that is not registered
+is never closed: it is reported once to its owner. Entries are files in ~/.miso/test-browsers/.
+"""
+import glob, json, os, re, signal, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+REG = os.environ.get("TEST_BROWSER_HOME") or os.path.join(HOME, ".miso", "test-browsers")
+PLACES = 2
+DEFAULT_MIN, MAX_MIN = 10, 180
+REPORT_AFTER = float(os.environ.get("TEST_BROWSER_REPORT_AFTER", 600))  # an unregistered hidden browser is reported once it is this old (seconds)
+EXES = {"chrome-headless-shell", "headless_shell", "Chromium", "Google Chrome", "Google Chrome for Testing", "chrome", "chromium"}
+BROWSER = re.compile(r"chrome-headless-shell|headless_shell|Chromium|Google Chrome|chrome(\s|$)", re.I)
+
+
+def sh(cmd, t=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=t).stdout
+    except Exception:
+        return ""
+
+
+def lstart(pid):
+    return sh(["ps", "-o", "lstart=", "-p", str(pid)]).strip()
+
+
+def command(pid):
+    return sh(["ps", "-o", "command=", "-p", str(pid)]).strip()
+
+
+def log(text):
+    os.makedirs(REG, exist_ok=True)
+    with open(os.path.join(REG, "log"), "a") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+
+
+def entry_path(pid):
+    return os.path.join(REG, f"{int(pid)}.json")
+
+
+def write_entry(e):
+    os.makedirs(REG, exist_ok=True)
+    tmp = entry_path(e["pid"]) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(e, f)
+    os.replace(tmp, entry_path(e["pid"]))
+
+
+def drop(e):
+    try:
+        os.unlink(entry_path(e["pid"]))
+    except OSError:
+        pass
+
+
+def entries():
+    out = []
+    for p in glob.glob(os.path.join(REG, "*.json")):
+        if os.path.basename(p) == "reported.json":
+            continue
+        try:
+            out.append(json.load(open(p)))
+        except Exception:
+            pass
+    return out
+
+
+def same(e):
+    """Is the registered browser still that process? pid alive, same start time, same profile."""
+    ls = lstart(e["pid"])
+    if not ls or ls != e.get("lstart"):
+        return False
+    cmd = command(e["pid"])
+    if e.get("profile"):
+        return e["profile"] in cmd
+    return os.path.basename(e.get("bin") or "") in cmd if e.get("bin") else bool(BROWSER.search(cmd))
+
+
+def live():
+    """Registered entries whose browser is still running; entries of dead ones are removed."""
+    out = []
+    for e in entries():
+        if same(e):
+            out.append(e)
+        else:
+            drop(e)
+    return out
+
+
+def running(es=None):
+    return [e for e in (live() if es is None else es) if not e.get("stays")]
+
+
+def owner_of(path):
+    for base in (os.path.join(HOME, "projects"), HOME):
+        if path and path.startswith(base + "/"):
+            name = path[len(base) + 1:].split("/")[0]
+            if name and not name.startswith(".") and name not in ("Library", "projects"):
+                return name
+    return "unknown"
+
+
+def real_browser():
+    b = os.environ.get("TEST_BROWSER_BIN")
+    if b:
+        return b
+    found = glob.glob(os.path.join(HOME, "Library/Caches/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell")) + \
+        glob.glob(os.path.join(HOME, "Library/Caches/ms-playwright/chromium_headless_shell-*/*/headless_shell"))
+    if not found:
+        sys.exit("test-browser: no chromium headless shell found; set TEST_BROWSER_BIN")
+    num = lambda p: int(re.search(r"headless_shell-(\d+)", p).group(1))
+    return sorted(found, key=num)[-1]
+
+
+def minutes_from(v):
+    try:
+        return max(1, min(MAX_MIN, float(v)))
+    except (TypeError, ValueError):
+        return DEFAULT_MIN
+
+
+def wait_for_place(seconds):
+    end = time.time() + seconds
+    while True:
+        if len(running()) < PLACES:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(2)
+
+
+def as_browser(args):
+    env = os.environ
+    if env.get("TEST_BROWSER_WAIT"):
+        if not wait_for_place(float(env["TEST_BROWSER_WAIT"])):
+            sys.stderr.write(f"test-browser: no free place after {env['TEST_BROWSER_WAIT']} s ({PLACES} already running); starting anyway\n")
+    for flag in ("--mute-audio", "--disable-audio-output"):
+        if flag not in args:
+            args.append(flag)
+    profile = next((a.split("=", 1)[1] for a in args if a.startswith("--user-data-dir=")), "")
+    pid, ppid = os.getpid(), os.getppid()
+    binary = real_browser()
+    write_entry({
+        "pid": pid, "lstart": lstart(pid), "ppid": ppid, "plstart": lstart(ppid),
+        "owner": env.get("TEST_BROWSER_OWNER") or owner_of(os.getcwd()),
+        "why": env.get("TEST_BROWSER_WHY", ""), "minutes": minutes_from(env.get("TEST_BROWSER_MINUTES")),
+        "stays": env.get("TEST_BROWSER_STAYS") in ("1", "true", "yes"),
+        "profile": profile, "bin": binary, "cwd": os.getcwd(), "started": time.time(),
+    })
+    os.execv(binary, [binary] + args)
+
+
+def close(e, why, dry):
+    log(f"{'would close' if dry else 'closing'} {e['pid']} ({e.get('owner')}: {e.get('why') or 'no reason given'}): {why}")
+    if dry:
+        return
+    if not same(e):  # look again at the last moment
+        drop(e)
+        return
+    try:
+        os.kill(e["pid"], signal.SIGTERM)
+        for _ in range(25):
+            time.sleep(0.2)
+            if not lstart(e["pid"]):
+                break
+        else:
+            if same(e):
+                os.kill(e["pid"], signal.SIGKILL)
+    except OSError:
+        pass
+    drop(e)
+
+
+def etime_s(t):
+    days, _, rest = t.partition("-") if "-" in t else ("0", "", t)
+    parts = [int(x) for x in rest.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return int(days) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def hidden_browsers():
+    """Main processes of hidden browsers: (pid, age in seconds, command)."""
+    out = []
+    for line in sh(["ps", "-axo", "pid=,etime=,command="]).splitlines():
+        m = re.match(r"\s*(\d+)\s+(\S+)\s+(.*)", line)
+        if not m:
+            continue
+        pid, et, cmd = int(m.group(1)), m.group(2), m.group(3)
+        exe = os.path.basename(cmd.split(" --")[0].strip())
+        if exe not in EXES or "--type=" in cmd:
+            continue
+        if "--headless" not in cmd and "headless" not in exe:
+            continue
+        out.append((pid, etime_s(et), cmd))
+    return out
+
+
+def cwd_of(pid):
+    for line in sh(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"]).splitlines():
+        if line.startswith("n"):
+            return line[1:]
+    return ""
+
+
+def check(dry=False):
+    now = time.time()
+    es = live()
+    for e in es:
+        if e.get("stays"):
+            continue
+        over = now - e["started"] > e.get("minutes", DEFAULT_MIN) * 60
+        orphan = bool(e.get("plstart")) and lstart(e["ppid"]) != e["plstart"]
+        if orphan:
+            close(e, "its parent has gone", dry)
+        elif over:
+            close(e, f"past its limit of {e.get('minutes', DEFAULT_MIN):g} min", dry)
+    known = {e["pid"] for e in es}
+    rp = os.path.join(REG, "reported.json")
+    try:
+        reported = json.load(open(rp))
+    except Exception:
+        reported = {}
+    alive, new = {}, []
+    for pid, age, cmd in hidden_browsers():
+        if pid in known or age < REPORT_AFTER:
+            continue
+        key = f"{pid}:{lstart(pid)}"
+        if key in reported:
+            alive[key] = reported[key]
+            continue
+        prof = (re.search(r"--user-data-dir=(\S+)", cmd) or [None, ""])[1]
+        where = cwd_of(pid)
+        own = owner_of(prof) if owner_of(prof) != "unknown" else owner_of(where)
+        port = (re.search(r"--remote-debugging-port=(\d+)", cmd) or [None, ""])[1]
+        alive[key] = {"owner": own, "at": now}
+        new.append({"pid": pid, "owner": own, "hours": round(age / 3600, 1), "profile": prof, "cwd": where, "port": port})
+        log(f"unregistered hidden browser {pid} ({own}), up {age // 60} min, profile {prof or '-'}, cwd {where or '-'}: reported, not closed")
+    if not dry:
+        os.makedirs(REG, exist_ok=True)
+        with open(rp + ".tmp", "w") as f:
+            json.dump(alive, f)
+        os.replace(rp + ".tmp", rp)
+        if new:
+            tell(new)
+    return new
+
+
+def tell(new):
+    """One forum message for the browsers first seen this pass (the laptop only: mgr's hud is there)."""
+    hud = os.path.join(HOME, ".local/bin/hud")
+    if not os.path.exists(hud):
+        return
+    names = sorted({n["owner"] for n in new if n["owner"] != "unknown"})
+    lines = [" ".join(f"@{n}-ash" for n in names) or "@mgr-ash",
+             "mgr's test-browser check: a hidden browser is running that isn't in the registry. Nothing was closed. "
+             "If it's a leftover, close it; if it's meant to run, start it through `test-browser` (TEST_BROWSER_STAYS=1 for a service)."]
+    for n in new:
+        lines.append(f"- pid {n['pid']} ({n['owner']}), up {n['hours']} h" + (f", port {n['port']}" if n["port"] else "")
+                     + (f", profile {n['profile'].replace(HOME, '~')}" if n["profile"] else "")
+                     + (f", started in {n['cwd'].replace(HOME, '~')}" if n["cwd"] else ""))
+    env = dict(os.environ, PATH=os.path.join(HOME, ".local/bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    try:
+        subprocess.run([hud, "send", "forum"], input="\n".join(lines) + "\n", text=True, timeout=30, env=env, capture_output=True)
+    except Exception as x:
+        log(f"couldn't tell the forum: {x}")
+
+
+def show_list(as_json):
+    es = sorted(live(), key=lambda e: e["started"])
+    if as_json:
+        print(json.dumps({"running": len(running(es)), "places": PLACES, "browsers": es}))
+        return
+    now = time.time()
+    for e in es:
+        age = (now - e["started"]) / 60
+        limit = "stays" if e.get("stays") else f"{age:.0f}/{e.get('minutes', DEFAULT_MIN):g} min"
+        print(f"{e['pid']:>6}  {e.get('owner', '?'):<12} {limit:<12} {e.get('why') or ''}")
+    print(f"{len(running(es))} of {PLACES} places taken" + (f", {len(es) - len(running(es))} that stay" if len(es) != len(running(es)) else ""))
+
+
+def opt(args, name, default=None):
+    if name in args:
+        i = args.index(name)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return default
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0].startswith("-") and a[0] not in ("-h", "--help"):
+        as_browser(a)
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+    elif a[0] == "list":
+        show_list("--json" in a)
+    elif a[0] == "wait":
+        secs = float(a[1]) if len(a) > 1 else 600
+        sys.exit(0 if wait_for_place(secs) else 1)
+    elif a[0] == "more" and len(a) == 3:
+        e = next((e for e in live() if e["pid"] == int(a[1])), None)
+        if not e:
+            sys.exit(f"test-browser: {a[1]} isn't a registered, running browser")
+        e["minutes"] = min(MAX_MIN, e.get("minutes", DEFAULT_MIN) + float(a[2]))
+        write_entry(e)
+        print(f"{e['pid']}: limit now {e['minutes']:g} min")
+    elif a[0] == "register" and len(a) >= 2:
+        pid = int(a[1])
+        cmd = command(pid)
+        if not cmd:
+            sys.exit(f"test-browser: no process {pid}")
+        prof = (re.search(r"--user-data-dir=(\S+)", cmd) or [None, ""])[1]
+        ppid = int(sh(["ps", "-o", "ppid=", "-p", str(pid)]).strip() or 0)
+        stays = "--stays" in a
+        write_entry({"pid": pid, "lstart": lstart(pid), "ppid": ppid, "plstart": "" if stays else lstart(ppid),
+                     "owner": opt(a, "--owner") or owner_of(cwd_of(pid)), "why": opt(a, "--why", ""),
+                     "minutes": minutes_from(opt(a, "--minutes")), "stays": stays, "profile": prof,
+                     "bin": cmd.split(" --")[0], "cwd": cwd_of(pid), "started": time.time()})
+        print(f"registered {pid}" + (" (stays)" if stays else ""))
+    elif a[0] == "check":
+        check("--dry" in a)
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

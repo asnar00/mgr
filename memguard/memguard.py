@@ -19,6 +19,7 @@ to run it again later. ~/memguard/memguard.log has a line a minute.
   memguard.py            run (launchd does)
   memguard.py --check    print the memory, whether it's tight, and what it would end right now; changes nothing
 """
+import glob
 import json
 import os
 import re
@@ -73,12 +74,26 @@ def procs():
     return out
 
 
+def staying():
+    """Browsers the test-browser registry marks "stays" (a service, e.g. esc's panels): never ended here either."""
+    out = set()
+    for f in glob.glob(os.path.join(HOME, ".miso", "test-browsers", "*.json")):
+        try:
+            e = json.load(open(f))
+            if isinstance(e, dict) and e.get("stays"):
+                out.add(int(e["pid"]))
+        except Exception:
+            pass
+    return out
+
+
 def targets(patterns):
     """Processes matching a list, plus the script that started them (a node or python parent that isn't protected),
     biggest first. Nothing protected, ever."""
     ps = procs()
     by = {p["pid"]: p for p in ps}
-    safe = lambda p: not any(re.search(x, p["cmd"]) for x in PROTECTED)
+    stay = staying()
+    safe = lambda p: p["pid"] not in stay and p["ppid"] not in stay and not any(re.search(x, p["cmd"]) for x in PROTECTED)
     hit = {p["pid"]: p for p in ps if any(re.search(x, p["cmd"]) for x in patterns) and safe(p)}
     for p in list(hit.values()):   # the starter: walk up while the parent is a script runner of ours
         par = by.get(p["ppid"])
