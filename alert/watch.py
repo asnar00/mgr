@@ -227,6 +227,32 @@ def login_note(st, now):
         log("login: " + msg)
 
 
+def restart_agents(st, now):
+    """An expected agent on the mini with no claude in its terminal for 3 minutes is started again there
+    (alert/mini-start.sh), at most once per agent per 30 minutes, and the forum is told. Only while the mini's
+    login is good: started signed out, it would only sit at the sign-in screen."""
+    ra = st.setdefault("restarts", {})
+    down = AGENTS.get("down") or []
+    seen = ra.setdefault("seen", {})
+    for name in list(seen):
+        if name not in down:
+            seen.pop(name)
+    if not AGENTS.get("login"):
+        return
+    for name in down:
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] >= DOWN_AFTER and now - ra.get(name, 0) >= 1800 and re.fullmatch(r"[\w.-]+", name):
+            ra[name] = now
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(),
+                                f"~/mgr-agents/start.sh {name}"], capture_output=True, text=True, timeout=40)
+            log(f"mini agent {name} not running: {r.stdout.strip() or r.stderr.strip()}")
+            try:
+                subprocess.run([os.path.expanduser("~/.local/bin/hud"), "send", "forum"], timeout=30, text=True,
+                               input=f"@mgr-ash mgr's watcher: {name}'s agent on the mini wasn't running for 3 minutes; started it again in its terminal.")
+            except Exception as e:
+                log(f"restart note not sent: {e}")
+
+
 def check():
     """{name: (ok, detail)} for ssh and each site, or None if the laptop is offline."""
     if not online():
@@ -429,6 +455,7 @@ def main():
             if res:
                 memory_note(st, now)
                 login_note(st, now)
+                restart_agents(st, now)
         except Exception as e:
             log(f"memory note failed: {e}")
         msg = step(st, res, now) if res != {} else None
