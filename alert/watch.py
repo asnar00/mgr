@@ -75,6 +75,8 @@ def online():
 
 WAKER = {}         # the mini's listener for its agents (waker/install.sh): up, deaf (it can't reach huddle)
 GUARD = {}         # memguard's newest action on the mini, as last read
+AGENTS = {}        # the mini's Claude Code login and which expected agents aren't running, as last read
+LOGIN_WARN_DAYS = 3   # say so this long before a machine's Claude Code login runs out
 MEMORY = {}        # the mini's memory as last read: free_pct, swap_used_mb, swap_total_mb
 MEM_FREE_MIN, SWAP_MAX = 15, 0.85   # tight: under 15% free, or swap over 85% of what's allotted
 DISK_MIN_GB = 5   # the mini's disk filled on 2026-12-24 (ftr's test profiles); say so before it's full
@@ -87,7 +89,8 @@ def ssh_ok():
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", mini_address(),
                             "df -k /System/Volumes/Data | tail -1; memory_pressure | tail -1; sysctl -n vm.swapusage; tail -1 ~/memguard/actions.log 2>/dev/null; "
                             "launchctl list org.mgr.waker 2>/dev/null | grep -q '\"PID\"' && echo WAKER_UP || echo WAKER_DOWN; "
-                            "test -f ~/.miso/waker-deaf && echo WAKER_DEAF; true"], capture_output=True, text=True, timeout=25)
+                            "test -f ~/.miso/waker-deaf && echo WAKER_DEAF; ~/mgr-agents/check.sh 2>/dev/null; true"],
+                           capture_output=True, text=True, timeout=40)
     except subprocess.TimeoutExpired:
         return (False, "timeout"), None
     if r.returncode != 0:
@@ -96,6 +99,15 @@ def ssh_ok():
     GUARD.clear()
     WAKER.clear()
     WAKER.update(up="WAKER_UP" in r.stdout, deaf="WAKER_DEAF" in r.stdout, seen="WAKER_" in r.stdout)
+    AGENTS.clear()   # Claude Code's login on the mini and the agents that should be running there (alert/mini-agents.sh)
+    for line in r.stdout.splitlines():
+        w = line.split()
+        if w[:1] == ["LOGIN"] and len(w) >= 3:
+            AGENTS.update(login=w[1] == "true", expires=w[2])
+        elif w[:1] == ["AGENTS_DOWN"]:
+            AGENTS["down"] = w[1:]
+        elif w[:1] == ["AGENTS_OK"]:
+            AGENTS["down"] = []
     for line in r.stdout.splitlines():   # memguard's newest action on the mini, if any (memguard/memguard.py)
         if line.startswith('{"at"'):
             try:
@@ -177,6 +189,44 @@ def memory_note(st, now):
         log(f"mini memory tight: {MEMORY}")
 
 
+def days_left(iso, now):
+    try:
+        return (datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() - now) / 86400
+    except (ValueError, AttributeError):
+        return None
+
+
+def login_note(st, now):
+    """Claude Code's login lasts about four weeks on each machine and nothing renews it: warn Ash by WhatsApp once a
+    day from LOGIN_WARN_DAYS before it runs out, on the mini (read over ssh) and the laptop (asked every 10 min)."""
+    lg = st.setdefault("login", {})
+    if AGENTS.get("expires"):
+        lg["mini"] = AGENTS["expires"]
+    if now - lg.get("laptop_at", 0) >= 600:
+        lg["laptop_at"] = now
+        try:
+            r = subprocess.run([os.path.expanduser("~/.local/bin/claude"), "auth", "status"], capture_output=True, text=True, timeout=30)
+            d = json.loads(r.stdout)
+            lg["laptop"], lg["laptop_in"] = d.get("loginExpiresAt"), bool(d.get("loggedIn"))
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            log(f"laptop login not read: {e}")
+    soon = []
+    for m in ("mini", "laptop"):
+        left = days_left(lg.get(m), now)
+        if left is not None and left < LOGIN_WARN_DAYS:
+            soon.append(f"the {m} in {left * 24:.0f} h" if left > 0 else f"the {m} now")
+    if soon and now - lg.get("told", 0) >= 86400:
+        lg["told"] = now
+        here = os.path.dirname(os.path.abspath(__file__))
+        msg = ("Claude Code's login runs out on " + " and ".join(soon) + ": every agent there stops until you sign in again. "
+               "Tell mgr \"re-login\" and it puts the page in front of you.")
+        try:
+            subprocess.run([os.path.join(here, "alert-ash"), "--from", "mgr", msg], timeout=30)
+        except Exception as e:
+            log(f"login note not sent: {e}")
+        log("login: " + msg)
+
+
 def check():
     """{name: (ok, detail)} for ssh and each site, or None if the laptop is offline."""
     if not online():
@@ -185,6 +235,10 @@ def check():
     res = {"mini (ssh)": ssh}
     if disk:
         res["mini disk"] = disk
+    if "login" in AGENTS:   # the login expired on 28 Dec 2026 and every agent on the mini was silent for two days
+        res["mini Claude login"] = (AGENTS["login"], "signed in" if AGENTS["login"] else "signed out: every agent there is stopped")
+    if "down" in AGENTS:
+        res["mini agents"] = (not AGENTS["down"], "all running" if not AGENTS["down"] else "not running: " + ", ".join(AGENTS["down"]))
     for name, url in SITES.items():
         ok, detail = http_ok(url)
         if not ok:  # one retry, so a single slow answer isn't a failure
@@ -374,6 +428,7 @@ def main():
         try:
             if res:
                 memory_note(st, now)
+                login_note(st, now)
         except Exception as e:
             log(f"memory note failed: {e}")
         msg = step(st, res, now) if res != {} else None
